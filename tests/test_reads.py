@@ -65,7 +65,7 @@ def test_pr_view(env, gh):
         {"user": {"login": "dave"}, "state": "COMMENTED"},
         {"user": {"login": "bob"}, "state": "APPROVED"},
     ]
-    out = call(env, "pr", repo="me/app", action="view", number=12)
+    out = call(env, "pr_read", repo="me/app", action="view", number=12)
     assert requests(gh) == [PULL, REVIEWS]
     assert out.startswith(UNTRUSTED + "\n")
     for part in (
@@ -93,20 +93,20 @@ def test_pr_view(env, gh):
 )
 def test_pr_view_states(env, gh, extra, state):
     gh.replies[PULL] = pull(**extra)
-    assert state in call(env, "pr", repo="me/app", action="view", number=12)
+    assert state in call(env, "pr_read", repo="me/app", action="view", number=12)
 
 
 def test_pr_view_of_a_missing_pull_request(env, gh):
     gh.replies[PULL] = (404, "Not Found", {})
     with pytest.raises(Refused, match="has no pull request #12") as e:
-        call(env, "pr", repo="me/app", action="view", number=12)
+        call(env, "pr_read", repo="me/app", action="view", number=12)
     assert UNTRUSTED not in str(e.value)
 
 
 def test_pr_view_without_the_permission(env, gh):
     gh.replies[PULL] = (403, "Resource not accessible by personal access token", {})
     with pytest.raises(Refused, match='"Pull requests"') as e:
-        call(env, "pr", repo="me/app", action="view", number=12)
+        call(env, "pr_read", repo="me/app", action="view", number=12)
     assert str(e.value).startswith(UNTRUSTED)
 
 
@@ -116,7 +116,7 @@ def test_pr_view_without_the_permission(env, gh):
 def test_pr_list(env, gh):
     path = PULLS.format("open", 30)
     gh.replies[("GET", path)] = [pull(12), pull(9, draft=True)]
-    out = call(env, "pr", repo="me/app", action="list")
+    out = call(env, "pr_read", repo="me/app", action="list")
     assert requests(gh) == [("GET", path)]
     lines = out.splitlines()
     assert lines[1] == "Pull requests of me/app (open, most recently updated first):"
@@ -127,7 +127,7 @@ def test_pr_list(env, gh):
 def test_pr_list_filters(env, gh):
     path = PULLS.format("all", 5) + "&head=me%3Afeat&base=main"
     gh.replies[("GET", path)] = []
-    out = call(env, "pr", repo="me/app", action="list", state="all", head="feat", base="main", limit=5)
+    out = call(env, "pr_read", repo="me/app", action="list", state="all", head="feat", base="main", limit=5)
     assert requests(gh) == [("GET", path)]
     assert "No pull requests" in out
 
@@ -135,7 +135,7 @@ def test_pr_list_filters(env, gh):
 def test_pr_list_head_of_a_fork(env, gh):
     path = PULLS.format("open", 30) + "&head=someone%3Afix"
     gh.replies[("GET", path)] = []
-    call(env, "pr", repo="me/app", action="list", head="someone:fix")
+    call(env, "pr_read", repo="me/app", action="list", head="someone:fix")
     assert requests(gh) == [("GET", path)]
 
 
@@ -145,7 +145,7 @@ def test_pr_list_merged_pages_closed_ones(env, gh):
     merged = {"merged_at": "2026-10-26T11:00:00Z"}
     gh.replies[page1] = [pull(i, "closed", **(merged if i % 2 else {})) for i in range(100, 0, -1)]
     gh.replies[page2] = [pull(i, "closed", **merged) for i in range(500, 450, -1)]
-    out = call(env, "pr", repo="me/app", action="list", state="merged", limit=60)
+    out = call(env, "pr_read", repo="me/app", action="list", state="merged", limit=60)
     assert requests(gh) == [page1, page2]
     entries = [line for line in out.splitlines() if line.startswith("#")]
     assert len(entries) == 60 and all("[merged]" in line for line in entries)
@@ -167,7 +167,7 @@ def test_pr_list_merged_pages_closed_ones(env, gh):
 )
 def test_pr_list_refuses_bad_arguments(env, gh, kwargs):
     with pytest.raises(Refused):
-        call(env, "pr", repo="me/app", action="list", **kwargs)
+        call(env, "pr_read", repo="me/app", action="list", **kwargs)
     assert requests(gh) == []
 
 
@@ -176,7 +176,7 @@ def test_pr_list_refuses_bad_arguments(env, gh, kwargs):
 
 def test_pr_diff(env, gh):
     gh.replies[PULL] = b"diff --git a/x b/x\n+\x1b[2Jadded\n"
-    out = call(env, "pr", repo="me/app", action="diff", number=12)
+    out = call(env, "pr_read", repo="me/app", action="diff", number=12)
     assert requests(gh) == [PULL]
     assert gh._opener.headers[0]["accept"] == "application/vnd.github.diff"
     assert out.startswith(UNTRUSTED + "\ndiff --git a/x b/x\n+added")
@@ -184,7 +184,7 @@ def test_pr_diff(env, gh):
 
 def test_a_long_diff_is_cut(env, gh):
     gh.replies[PULL] = b"+" + b"x" * (MAX_OUTPUT * 3) + b"\n"
-    out = call(env, "pr", repo="me/app", action="diff", number=12)
+    out = call(env, "pr_read", repo="me/app", action="diff", number=12)
     assert len(out) < MAX_OUTPUT + 500
     assert out.rstrip().endswith("characters cut: the diff is longer than the gate shows.]")
 
@@ -192,7 +192,7 @@ def test_a_long_diff_is_cut(env, gh):
 def test_a_missing_pull_request_has_no_diff(env, gh):
     gh.replies[PULL] = (404, "Not Found", {})
     with pytest.raises(Refused, match="has no pull request #12"):
-        call(env, "pr", repo="me/app", action="diff", number=12)
+        call(env, "pr_read", repo="me/app", action="diff", number=12)
 
 
 # --- read and write access ------------------------------------------------------------------------
@@ -201,35 +201,37 @@ def test_a_missing_pull_request_has_no_diff(env, gh):
 @pytest.mark.parametrize("action", ["view", "diff"])
 def test_pr_reads_need_only_read_access(env, gh, action):
     gh.replies[("GET", "repos/other/lib/pulls/12")] = (b"x") if action == "diff" else pull()
-    call(env, "pr", repo="other/lib", action=action, number=12)
+    call(env, "pr_read", repo="other/lib", action=action, number=12)
     with pytest.raises(Refused, match="allowlist"):
-        call(env, "pr", repo="nobody/x", action=action, number=12)
+        call(env, "pr_read", repo="nobody/x", action=action, number=12)
 
 
 def test_pr_writes_still_need_write_access(env, gh):
     with pytest.raises(Refused, match="read-only"):
-        call(env, "pr", repo="other/lib", action="close", number=12)
+        call(env, "pr_write", repo="other/lib", action="close", number=12)
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "extra"),
+    ("tool", "kwargs", "extra"),
     [
-        ({"action": "view", "number": 12, "title": "T"}, "title"),
-        ({"action": "diff", "number": 12, "limit": 3}, "limit"),
-        ({"action": "view", "number": 12, "draft": True}, "draft"),
-        ({"action": "close", "number": 12, "state": "open"}, "state"),
-        ({"action": "create", "title": "T", "head": "feat", "limit": 3}, "limit"),
+        ("pr_read", {"action": "diff", "number": 12, "limit": 3}, "does not take limit"),
+        ("pr_read", {"action": "view", "number": 12, "head": "feat"}, "pr_read view does not take head"),
+        ("pr_read", {"action": "view", "number": 12, "title": "T"}, "unexpected keyword argument 'title'"),
+        ("pr_read", {"action": "view", "number": 12, "draft": True}, "unexpected keyword argument 'draft'"),
+        ("pr_write", {"action": "close", "number": 12, "state": "open"}, "unexpected keyword argument 'state'"),
+        ("pr_write", {"action": "create", "title": "T", "head": "feat", "limit": 3}, "argument 'limit'"),
+        ("pr_write", {"action": "close", "number": 12, "title": "T"}, "pr_write close does not take title"),
     ],
 )
-def test_pr_actions_refuse_what_they_do_not_take(env, gh, kwargs, extra):
-    with pytest.raises(Refused, match=f"does not take {extra}"):
-        call(env, "pr", repo="me/app", **kwargs)
+def test_pr_actions_refuse_what_they_do_not_take(env, gh, tool, kwargs, extra):
+    with pytest.raises(Refused, match=extra):
+        call(env, tool, repo="me/app", **kwargs)
     assert requests(gh) == []
 
 
 def test_pr_names_its_read_actions(env, gh):
-    with pytest.raises(Refused, match="view, list, diff"):
-        call(env, "pr", repo="me/app", action="show", number=12)
+    with pytest.raises(Refused, match=r"^pr_read has no action 'show'; use one of view, list, diff\.$"):
+        call(env, "pr_read", repo="me/app", action="show", number=12)
 
 
 # --- issue ----------------------------------------------------------------------------------------
@@ -263,7 +265,7 @@ def comment(i):
 def test_issue_view(env, gh):
     gh.replies[ISSUE] = issue(comments=2)
     gh.replies[("GET", "repos/me/app/issues/3/comments?per_page=100&page=1")] = [comment(1), comment(2)]
-    out = call(env, "issue", repo="me/app", action="view", number=3)
+    out = call(env, "issue_read", repo="me/app", action="view", number=3)
     assert requests(gh) == [ISSUE, ("GET", "repos/me/app/issues/3/comments?per_page=100&page=1")]
     assert out.startswith(UNTRUSTED + "\n")
     for part in (
@@ -287,7 +289,7 @@ def test_issue_view_shows_the_last_twenty_comments(env, gh):
     page3 = ("GET", "repos/me/app/issues/3/comments?per_page=100&page=3")
     gh.replies[page3] = [comment(i) for i in range(200, 210)]
     gh.replies[page2] = [comment(i) for i in range(100, 200)]
-    out = call(env, "issue", repo="me/app", action="view", number=3)
+    out = call(env, "issue_read", repo="me/app", action="view", number=3)
     assert requests(gh) == [ISSUE, page3, page2]
     assert "Comments (last 20 of 210):" in out
     assert "comment 190\n" in out and "comment 209" in out and "comment 189\n" not in out
@@ -295,25 +297,25 @@ def test_issue_view_shows_the_last_twenty_comments(env, gh):
 
 def test_issue_view_closed(env, gh):
     gh.replies[ISSUE] = issue(state="closed", state_reason="not_planned")
-    assert "State: closed (not_planned)" in call(env, "issue", repo="me/app", action="view", number=3)
+    assert "State: closed (not_planned)" in call(env, "issue_read", repo="me/app", action="view", number=3)
 
 
 def test_issue_view_missing(env, gh):
     gh.replies[ISSUE] = (404, "Not Found", {})
     with pytest.raises(Refused, match="has no issue #3"):
-        call(env, "issue", repo="me/app", action="view", number=3)
+        call(env, "issue_read", repo="me/app", action="view", number=3)
 
 
 def test_issue_view_without_the_permission(env, gh):
     gh.replies[ISSUE] = (403, "Resource not accessible by personal access token", {})
     with pytest.raises(Refused, match='"Issues"'):
-        call(env, "issue", repo="me/app", action="view", number=3)
+        call(env, "issue_read", repo="me/app", action="view", number=3)
 
 
 def test_issue_list_leaves_out_pull_requests(env, gh):
     path = ("GET", ISSUES.format("open", 1))
     gh.replies[path] = [issue(5), issue(4, pull_request={"url": "x"}), issue(3, labels=[])]
-    out = call(env, "issue", repo="me/app", action="list")
+    out = call(env, "issue_read", repo="me/app", action="list")
     assert requests(gh) == [path]
     lines = out.splitlines()
     assert lines[1] == "Issues of me/app (open, most recently updated first):"
@@ -326,7 +328,9 @@ def test_issue_list_leaves_out_pull_requests(env, gh):
 def test_issue_list_filters_and_limit(env, gh):
     path = ("GET", ISSUES.format("all", 1) + "&labels=bug%2Cgood%20first%20issue")
     gh.replies[path] = [issue(i) for i in range(10, 0, -1)]
-    out = call(env, "issue", repo="me/app", action="list", state="all", labels=["bug", "good first issue"], limit=3)
+    out = call(
+        env, "issue_read", repo="me/app", action="list", state="all", labels=["bug", "good first issue"], limit=3
+    )
     assert requests(gh) == [path]
     assert len([line for line in out.splitlines() if line.startswith("#")]) == 3
 
@@ -337,28 +341,30 @@ def test_issue_list_filters_and_limit(env, gh):
 )
 def test_issue_list_refuses_bad_arguments(env, gh, kwargs):
     with pytest.raises(Refused):
-        call(env, "issue", repo="me/app", action="list", **kwargs)
+        call(env, "issue_read", repo="me/app", action="list", **kwargs)
     assert requests(gh) == []
 
 
 def test_issue_reads_need_only_read_access(env, gh):
     gh.replies[("GET", "repos/other/lib/issues/3")] = issue()
-    call(env, "issue", repo="other/lib", action="view", number=3)
+    call(env, "issue_read", repo="other/lib", action="view", number=3)
     with pytest.raises(Refused, match="read-only"):
-        call(env, "issue", repo="other/lib", action="close", number=3)
+        call(env, "issue_write", repo="other/lib", action="close", number=3)
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "extra"),
+    ("tool", "kwargs", "extra"),
     [
-        ({"action": "view", "number": 3, "title": "T"}, "title"),
-        ({"action": "close", "number": 3, "state": "open"}, "state"),
-        ({"action": "create", "title": "T", "labels": ["bug"]}, "labels"),
+        ("issue_read", {"action": "view", "number": 3, "labels": ["bug"]}, "issue_read view does not take labels"),
+        ("issue_read", {"action": "view", "number": 3, "title": "T"}, "unexpected keyword argument 'title'"),
+        ("issue_write", {"action": "create", "title": "T", "labels": ["bug"]}, "unexpected keyword argument 'labels'"),
+        ("issue_write", {"action": "close", "number": 3, "title": "T"}, "issue_write close does not take title"),
+        ("issue_write", {"action": "close", "number": 3, "state": "open"}, "unexpected keyword argument 'state'"),
     ],
 )
-def test_issue_actions_refuse_what_they_do_not_take(env, gh, kwargs, extra):
-    with pytest.raises(Refused, match=f"does not take {extra}"):
-        call(env, "issue", repo="me/app", **kwargs)
+def test_issue_actions_refuse_what_they_do_not_take(env, gh, tool, kwargs, extra):
+    with pytest.raises(Refused, match=extra):
+        call(env, tool, repo="me/app", **kwargs)
     assert requests(gh) == []
 
 
@@ -769,7 +775,7 @@ def hit(number, *, pull=False, merged=False, **extra):
 def test_pr_search(env, gh):
     path = searched("repo:me/app is:pr flaky test")
     gh.replies[path] = {"total_count": 2, "items": [hit(12, pull=True), hit(9, pull=True, draft=True)]}
-    out = call(env, "pr", repo="me/app", action="list", search="flaky test")
+    out = call(env, "pr_read", repo="me/app", action="list", search="flaky test")
     assert requests(gh) == [path]
     lines = out.splitlines()
     assert lines[0] == UNTRUSTED
@@ -778,13 +784,13 @@ def test_pr_search(env, gh):
     assert lines[3].startswith("#9 It breaks 9 [open, draft]")
 
 
-@pytest.mark.parametrize("tool", ["pr", "issue"])
-def test_a_search_without_state_lets_its_own_is_filter_decide(env, gh, tool):
+@pytest.mark.parametrize("kind", ["pr", "issue"])
+def test_a_search_without_state_lets_its_own_is_filter_decide(env, gh, kind):
     """No state means no is:open from the gate, so "is:merged" in the text is not turned into
     "is:open is:merged", which matches nothing."""
-    path = searched(f"repo:me/app is:{tool} is:closed fix")
-    gh.replies[path] = {"total_count": 1, "items": [hit(4, pull=tool == "pr", merged=tool == "pr", state="closed")]}
-    out = call(env, tool, repo="me/app", action="list", search="is:closed fix")
+    path = searched(f"repo:me/app is:{kind} is:closed fix")
+    gh.replies[path] = {"total_count": 1, "items": [hit(4, pull=kind == "pr", merged=kind == "pr", state="closed")]}
+    out = call(env, f"{kind}_read", repo="me/app", action="list", search="is:closed fix")
     assert requests(gh) == [path]
     assert "#4 It breaks 4" in out
 
@@ -792,7 +798,9 @@ def test_a_search_without_state_lets_its_own_is_filter_decide(env, gh, tool):
 def test_pr_search_with_every_filter(env, gh):
     path = searched("repo:me/app is:pr is:merged head:feat base:main a b", 5)
     gh.replies[path] = {"items": [hit(4, pull=True, merged=True, state="closed")]}
-    out = call(env, "pr", repo="me/app", action="list", search="a b", state="merged", head="feat", base="main", limit=5)
+    out = call(
+        env, "pr_read", repo="me/app", action="list", search="a b", state="merged", head="feat", base="main", limit=5
+    )
     assert requests(gh) == [path]
     assert "#4 It breaks 4 [merged]" in out
 
@@ -800,7 +808,7 @@ def test_pr_search_with_every_filter(env, gh):
 def test_issue_search(env, gh):
     path = searched('repo:me/app is:issue label:"bug" label:"good first issue" crash -wontfix', 10)
     gh.replies[path] = {"total_count": 1, "items": [hit(3)]}
-    out = call(env, "issue", repo="me/app", action="list", search="crash -wontfix", state="all",
+    out = call(env, "issue_read", repo="me/app", action="list", search="crash -wontfix", state="all",
                labels=["bug", "good first issue"], limit=10)  # fmt: skip
     assert requests(gh) == [path]
     assert out.splitlines()[2] == "#3 It breaks 3 [open] labels: bug; updated 2026-10-26T10:00:00Z"
@@ -808,22 +816,22 @@ def test_issue_search(env, gh):
 
 def test_search_with_no_hits(env, gh):
     gh.replies[searched("repo:me/app is:issue is:closed nothing")] = {"total_count": 0, "items": []}
-    out = call(env, "issue", repo="me/app", action="list", search="nothing", state="closed")
+    out = call(env, "issue_read", repo="me/app", action="list", search="nothing", state="closed")
     assert 'No issues of me/app match "nothing" (state closed).' in out
 
 
 def test_search_rate_limit_says_try_again_in_a_minute(env, gh):
     gh.replies[searched("repo:me/app is:pr x")] = (403, "API rate limit exceeded for search", {})
     with pytest.raises(Refused, match="try again in a minute"):
-        call(env, "pr", repo="me/app", action="list", search="x")
+        call(env, "pr_read", repo="me/app", action="list", search="x")
     assert len(requests(gh)) == 1
 
 
 def test_search_needs_read_access(env, gh):
     gh.replies[searched("repo:other/lib is:issue x")] = {"items": []}
-    call(env, "issue", repo="other/lib", action="list", search="x")
+    call(env, "issue_read", repo="other/lib", action="list", search="x")
     with pytest.raises(Refused, match="allowlist"):
-        call(env, "issue", repo="nobody/x", action="list", search="x")
+        call(env, "issue_read", repo="nobody/x", action="list", search="x")
 
 
 @pytest.mark.parametrize(
@@ -854,7 +862,7 @@ def test_search_needs_read_access(env, gh):
         "   ",
     ],
 )
-@pytest.mark.parametrize("tool", ["pr", "issue"])
+@pytest.mark.parametrize("tool", ["pr_read", "issue_read"])
 def test_search_refuses_what_could_widen_or_break_it(env, gh, tool, text):
     with pytest.raises(Refused) as e:
         call(env, tool, repo="me/app", action="list", search=text)
@@ -865,7 +873,7 @@ def test_search_refuses_what_could_widen_or_break_it(env, gh, tool, text):
 @pytest.mark.parametrize("text", ["or", "repository layout", "isn't public", "user-facing bug", "org chart", "x" * 256])
 def test_search_lets_plain_words_through(env, gh, text):
     gh.replies[searched(f"repo:me/app is:issue {text}")] = {"items": []}
-    call(env, "issue", repo="me/app", action="list", search=text)
+    call(env, "issue_read", repo="me/app", action="list", search=text)
     assert len(requests(gh)) == 1
 
 
@@ -874,7 +882,7 @@ def test_search_lets_plain_words_through(env, gh, text):
     [{"head": "someone:fix"}, {"labels": ['a"b']}, {"search": 5}],
 )
 def test_search_refuses_filters_it_cannot_express(env, gh, kwargs):
-    tool = "issue" if "labels" in kwargs else "pr"
+    tool = "issue_read" if "labels" in kwargs else "pr_read"
     with pytest.raises(Refused):
         call(env, tool, repo="me/app", action="list", **({"search": "x"} | kwargs))
     assert requests(gh) == []
@@ -882,9 +890,11 @@ def test_search_refuses_filters_it_cannot_express(env, gh, kwargs):
 
 def test_search_is_only_for_list(env, gh):
     with pytest.raises(Refused, match="does not take search"):
-        call(env, "pr", repo="me/app", action="view", number=12, search="x")
+        call(env, "pr_read", repo="me/app", action="view", number=12, search="x")
     with pytest.raises(Refused, match="does not take search"):
-        call(env, "issue", repo="me/app", action="create", title="T", search="x")
+        call(env, "issue_read", repo="me/app", action="view", number=3, search="x")
+    with pytest.raises(Refused, match="unexpected keyword argument 'search'"):
+        call(env, "issue_write", repo="me/app", action="create", title="T", search="x")
 
 
 def test_the_client_scopes_every_search_itself():
@@ -917,7 +927,7 @@ def test_the_client_scopes_every_search_itself():
 )
 def test_a_label_cannot_smuggle_a_qualifier_into_a_search(env, gh, label):
     with pytest.raises(Refused) as e:
-        call(env, "issue", repo="me/app", action="list", search="crash", labels=[label])
+        call(env, "issue_read", repo="me/app", action="list", search="crash", labels=[label])
     assert requests(gh) == []
     assert UNTRUSTED not in str(e.value)
 
@@ -925,12 +935,12 @@ def test_a_label_cannot_smuggle_a_qualifier_into_a_search(env, gh, label):
 @pytest.mark.parametrize("text", ["a\\b", 'say "hi"', "fix\\", "a(b"])
 def test_search_text_refuses_backslashes_quotes_and_parentheses(env, gh, text):
     with pytest.raises(Refused):
-        call(env, "issue", repo="me/app", action="list", search=text)
+        call(env, "issue_read", repo="me/app", action="list", search=text)
     assert requests(gh) == []
 
 
 @pytest.mark.parametrize("label", ["good first issue", "help-wanted", "v1.2", "area/ci", "won't fix", "P1!"])
 def test_plain_labels_still_search(env, gh, label):
     gh.replies[searched(f'repo:me/app is:issue label:"{label}" crash')] = {"items": [hit(3)]}
-    out = call(env, "issue", repo="me/app", action="list", search="crash", labels=[label])
+    out = call(env, "issue_read", repo="me/app", action="list", search="crash", labels=[label])
     assert len(requests(gh)) == 1 and "#3 It breaks 3" in out

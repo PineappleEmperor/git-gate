@@ -19,15 +19,43 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 
 
 TOOLS = {
-    "clone", "fetch", "push", "prune", "pr", "issue", "triage", "workflow_run", "label",
-    "checks", "run", "runs", "release", "file", "api_get", "repo_setup",
+    "clone", "fetch", "push", "prune", "pr_read", "pr_write", "issue_read", "issue_write", "triage",
+    "workflow_run", "label", "checks", "run", "runs", "release", "file", "api_get", "repo_setup",
 }  # fmt: skip
+READ_ONLY = {"pr_read", "issue_read", "checks", "run", "runs", "release", "file", "api_get"}
 
 
 def test_tools_registered(env):
     server = build(env.gate)
     names = {t.name for t in anyio.run(server.list_tools)}
     assert names == TOOLS
+
+
+def test_pr_and_issue_are_not_registered(env):
+    names = {t.name for t in anyio.run(build(env.gate).list_tools)}
+    assert not names & {"pr", "issue"}
+    assert not {"pr", "issue"} & set(call.TOOLS)
+
+
+def test_read_tools_carry_the_read_only_hint(env):
+    """What a client receives: clone and fetch write files and the write tools change GitHub, so only
+    the pure reads say readOnlyHint, and the others carry no hint at all."""
+    answer = _over_stdio(build(env.gate), {"method": "tools/list", "params": {}})
+    tools = {t["name"]: t for t in answer["result"]["tools"]}
+    assert set(tools) == TOOLS
+    for name, tool in tools.items():
+        if name in READ_ONLY:
+            assert tool["annotations"] == {"readOnlyHint": True}, name
+        else:
+            assert "readOnlyHint" not in tool.get("annotations", {}), name
+
+
+def test_repo_setup_alone_asks_for_the_user_on_every_call(env):
+    """Claude Code prompts on every call to a tool with this _meta key, in every permission mode."""
+    answer = _over_stdio(build(env.gate), {"method": "tools/list", "params": {}})
+    metas = {t["name"]: t.get("_meta") for t in answer["result"]["tools"]}
+    assert metas.pop("repo_setup") == {"anthropic/requiresUserInteraction": True}
+    assert not [name for name, meta in metas.items() if meta and "anthropic/requiresUserInteraction" in meta]
 
 
 def test_server_tools_equal_call_tools(env):
@@ -75,7 +103,8 @@ def test_instructions_carry_the_agent_steps():
         "git bundle create <dir>/.tmp/<name>.bundle <branch> --not --remotes=origin",
         "git fetch --prune <bundle> '+refs/heads/*:refs/remotes/origin/*'",
         "git for-each-ref --format='%(objectname)' refs/remotes/origin",
-        "bundle and body files must be *.bundle / *.md|*.txt outside dot directories (except .tmp)",
+        "bundle and body files must be *.bundle / *.md|*.txt with no dot directory below <dir> except .tmp",
+        ".claude/worktrees/<name>/",
         "gitgatepush <id>",
         "the user merges",
         "never use SSH",
@@ -91,8 +120,16 @@ def test_tool_docs_carry_the_exact_commands(env):
     assert "git fetch --prune <bundle> '+refs/heads/*:refs/remotes/origin/*'" in docs["fetch"]
     assert "git for-each-ref --format='%(objectname)' refs/remotes/origin" in docs["fetch"]
     assert "git -C <path> reset --hard" in docs["clone"]
-    for name in ("pr", "issue"):
-        assert "*.md" in docs[name] and "outside dot directories" in docs[name]
+    for name in ("pr_write", "issue_write"):
+        assert "*.md" in docs[name] and "no dot directory below <dir> except .tmp" in docs[name]
+
+
+def test_each_half_names_the_other(env):
+    docs = {t.name: " ".join(t.description.split()) for t in anyio.run(build(env.gate).list_tools)}
+    for read, write in (("pr_read", "pr_write"), ("issue_read", "issue_write")):
+        assert write in docs[read] and read in docs[write]
+        assert "body_file" not in docs[read]
+    assert "pr_read and issue_read" in INSTRUCTIONS and "pr_write, issue_write" in INSTRUCTIONS
 
 
 def test_typed_tool_call_reaches_the_gate(env):
@@ -150,6 +187,16 @@ def test_call_with_bad_arity_exits_without_serving():
 
 def test_stdio_round_trip_writes_json(env):
     """One tools/call through the real stdio loop with in-memory streams."""
+    answer = _over_stdio(
+        build(env.gate),
+        {"method": "tools/call", "params": {"name": "prune", "arguments": {"repo": "nobody/x", "branch": "b"}}},
+    )
+    assert answer["result"]["isError"] is True
+    assert "allowlist" in answer["result"]["content"][0]["text"]
+
+
+def _over_stdio(server, request: dict) -> dict:
+    """Initialize, send `request` as id 2 through the real stdio loop, and return the JSON answer."""
     requests = [
         {
             "jsonrpc": "2.0",
@@ -162,14 +209,8 @@ def test_stdio_round_trip_writes_json(env):
             },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "prune", "arguments": {"repo": "nobody/x", "branch": "b"}},
-        },
+        {"jsonrpc": "2.0", "id": 2, **request},
     ]
-    server = build(env.gate)
     answered = anyio.Event()
     written: list[str] = []
 
@@ -207,9 +248,7 @@ def test_stdio_round_trip_writes_json(env):
 
     anyio.run(serve)
     replies = [json.loads(line) for line in written]
-    answer = next(r for r in replies if r.get("id") == 2)
-    assert answer["result"]["isError"] is True
-    assert "allowlist" in answer["result"]["content"][0]["text"]
+    return next(r for r in replies if r.get("id") == 2)
 
 
 def test_refusal_becomes_tool_error(env):

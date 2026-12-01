@@ -429,7 +429,26 @@ class Gate:
         return writes.Context(rules, token, self.github(token), self.git)
 
     @_untrusted
-    def pr(
+    def pr_read(
+        self,
+        rules: Rules,
+        token: str,
+        repo: str,
+        action: str,
+        number: int | None = None,
+        state: str | None = None,
+        head: str | None = None,
+        base: str | None = None,
+        limit: int | None = None,
+        search: str | None = None,
+    ) -> str:
+        return reads.pr(
+            self._ci(rules, token, repo), repo, action, tool="pr_read", writer="pr_write",
+            number=number, state=state, head=head, base=base, limit=limit, search=search,
+        )  # fmt: skip
+
+    @_untrusted
+    def pr_write(
         self,
         rules: Rules,
         token: str,
@@ -441,18 +460,32 @@ class Gate:
         base: str | None = None,
         head: str | None = None,
         draft: bool = False,
+    ) -> str:
+        return writes.pr(
+            self._writes(rules, token), repo, action, number=number, title=title, body_file=body_file, base=base,
+            head=head, draft=draft, tool="pr_write", reads=tuple(reads.PR_READS), reader="pr_read",
+        )  # fmt: skip
+
+    @_untrusted
+    def issue_read(
+        self,
+        rules: Rules,
+        token: str,
+        repo: str,
+        action: str,
+        number: int | None = None,
         state: str | None = None,
+        labels: list[str] | None = None,
         limit: int | None = None,
         search: str | None = None,
     ) -> str:
-        fields = dict(number=number, title=title, body_file=body_file, base=base, head=head, draft=draft, state=state,
-                      limit=limit, search=search)  # fmt: skip
-        if isinstance(action, str) and action in reads.PR_READS:
-            return reads.pr(self._ci(rules, token, repo), repo, action, **fields)
-        return writes.pr(self._writes(rules, token), repo, action, **fields, reads=tuple(reads.PR_READS))
+        return reads.issue(
+            self._ci(rules, token, repo), repo, action, tool="issue_read", writer="issue_write",
+            number=number, state=state, labels=labels, limit=limit, search=search,
+        )  # fmt: skip
 
     @_untrusted
-    def issue(
+    def issue_write(
         self,
         rules: Rules,
         token: str,
@@ -461,17 +494,11 @@ class Gate:
         number: int | None = None,
         title: str | None = None,
         body_file: str | None = None,
-        state: str | None = None,
-        labels: list[str] | None = None,
-        limit: int | None = None,
-        search: str | None = None,
     ) -> str:
-        fields = dict(
-            number=number, title=title, body_file=body_file, state=state, labels=labels, limit=limit, search=search
-        )
-        if isinstance(action, str) and action in reads.ISSUE_READS:
-            return reads.issue(self._ci(rules, token, repo), repo, action, **fields)
-        return writes.issue(self._writes(rules, token), repo, action, **fields, reads=tuple(reads.ISSUE_READS))
+        return writes.issue(
+            self._writes(rules, token), repo, action, number=number, title=title, body_file=body_file,
+            tool="issue_write", reads=tuple(reads.ISSUE_READS), reader="issue_read",
+        )  # fmt: skip
 
     @_untrusted
     def triage(

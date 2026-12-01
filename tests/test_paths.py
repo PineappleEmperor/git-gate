@@ -48,6 +48,11 @@ REFUSED = {
     "fifo": lambda env: os.mkfifo(env.ws / "f.md") or str(env.ws / "f.md"),
     ".hidden.md": lambda env: put(env, ".hidden.md"),
     "script": lambda env: put(env, "run.sh"),
+    "worktrees-file": lambda env: put(env, ".claude/worktrees/x.md"),
+    "worktree-config": lambda env: put(env, ".claude/worktrees/wt/.claude/x.md"),
+    "worktree-git": lambda env: put(env, ".claude/worktrees/wt/.git/x.md"),
+    "dot-worktree": lambda env: put(env, ".claude/worktrees/.wt/.tmp/x.md"),
+    "other-claude-dir": lambda env: put(env, ".claude/other/wt/.tmp/x.md"),
 }
 
 
@@ -58,7 +63,13 @@ def test_exchange_reads_refused(env, rules, kind):
         read_workspace_file(rules, path, "body")
 
 
-@pytest.mark.parametrize("rel", [".tmp/body.md", "notes/body.txt", "a/.tmp/b/c.md"])
+@pytest.mark.parametrize(
+    "rel",
+    [
+        ".tmp/body.md", "notes/body.txt", "a/.tmp/b/c.md",
+        ".claude/worktrees/wt/.tmp/body.md", ".claude/worktrees/wt/docs/b.txt", ".claude/worktrees/a/b/.tmp/c.md",
+    ],
+)  # fmt: skip
 def test_exchange_reads(env, rules, rel):
     path = put(env, rel, b"hello\n")
     assert read_workspace_file(rules, path, "body") == b"hello\n"

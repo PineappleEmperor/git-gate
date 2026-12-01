@@ -5,18 +5,18 @@ the gh tool can call it until they end; each such call is refused with the tool 
 """
 
 READS = {
-    ("pr", "view"): 'the pr tool, action "view"',
-    ("pr", "list"): 'the pr tool, action "list"',
-    ("pr", "diff"): 'the pr tool, action "diff"',
-    ("pr", "status"): 'the pr tool, action "list"',
+    ("pr", "view"): 'the pr_read tool, action "view"',
+    ("pr", "list"): 'the pr_read tool, action "list"',
+    ("pr", "diff"): 'the pr_read tool, action "diff"',
+    ("pr", "status"): 'the pr_read tool, action "list"',
     ("pr", "checks"): "the checks tool (with wait=true instead of --watch)",
     ("run", "list"): "the runs tool",
     ("run", "view"): "the run tool (its reply has the end of each failed job's log)",
     ("run", "watch"): "the run tool, with wait=true",
     ("run", "download"): "nothing: downloading run artifacts is not supported; the run tool shows failed jobs' logs",
-    ("issue", "view"): 'the issue tool, action "view"',
-    ("issue", "list"): 'the issue tool, action "list"',
-    ("issue", "status"): 'the issue tool, action "list"',
+    ("issue", "view"): 'the issue_read tool, action "view"',
+    ("issue", "list"): 'the issue_read tool, action "list"',
+    ("issue", "status"): 'the issue_read tool, action "list"',
     ("release", "list"): 'the release tool, action "list"',
     ("release", "view"): 'the release tool, action "view"',
     ("release", "download"): "nothing: downloading release assets is not supported; release view lists them",
@@ -24,23 +24,23 @@ READS = {
     ("workflow", "list"): 'the api_get tool, path "actions/workflows"',
     ("workflow", "view"): 'the api_get tool, path "actions/workflows" (or "actions/workflows/<file>")',
     ("label", "list"): 'the api_get tool, path "labels"',
-    ("search", "issues"): 'the issue tool, action "list" with search (this repo only)',
-    ("search", "prs"): 'the pr tool, action "list" with search (this repo only)',
+    ("search", "issues"): 'the issue_read tool, action "list" with search (this repo only)',
+    ("search", "prs"): 'the pr_read tool, action "list" with search (this repo only)',
     ("api",): "the api_get tool (a GET of a path relative to the repo, with query for its parameters)",
 }  # fmt: skip
 WRITES = {
-    ("pr", "create"): "the pr tool, action create",
-    ("pr", "edit"): "the pr tool, action edit, and the triage tool for labels, assignees and reviewers",
-    ("pr", "comment"): "the pr tool, action comment",
-    ("pr", "review"): "the pr tool, action review_comment or request_changes; approving is the user's",
-    ("pr", "close"): "the pr tool, action close",
-    ("pr", "reopen"): "the pr tool, action reopen",
-    ("pr", "ready"): "the pr tool, action ready",
-    ("issue", "create"): "the issue tool, action create",
-    ("issue", "edit"): "the issue tool, action edit, and the triage tool for labels and assignees",
-    ("issue", "comment"): "the issue tool, action comment",
-    ("issue", "close"): "the issue tool, action close",
-    ("issue", "reopen"): "the issue tool, action reopen",
+    ("pr", "create"): "the pr_write tool, action create",
+    ("pr", "edit"): "the pr_write tool, action edit, and the triage tool for labels, assignees and reviewers",
+    ("pr", "comment"): "the pr_write tool, action comment",
+    ("pr", "review"): "the pr_write tool, action review_comment or request_changes; approving is the user's",
+    ("pr", "close"): "the pr_write tool, action close",
+    ("pr", "reopen"): "the pr_write tool, action reopen",
+    ("pr", "ready"): "the pr_write tool, action ready",
+    ("issue", "create"): "the issue_write tool, action create",
+    ("issue", "edit"): "the issue_write tool, action edit, and the triage tool for labels and assignees",
+    ("issue", "comment"): "the issue_write tool, action comment",
+    ("issue", "close"): "the issue_write tool, action close",
+    ("issue", "reopen"): "the issue_write tool, action reopen",
     ("run", "rerun"): "the workflow_run tool, action rerun (or rerun_failed for --failed)",
     ("run", "cancel"): "the workflow_run tool, action cancel",
     ("label", "create"): "the label tool, action create",
@@ -52,7 +52,10 @@ WRITES = {
     ("release", "edit"): "nothing: releases move tags, which stay the user's",
     ("release", "upload"): "nothing: release changes stay the user's",
 }
-ALL = "the gate's typed tools: pr, issue, checks, run, runs, release, file, api_get, and the write tools"
+ALL = (
+    "the gate's typed tools: pr_read, issue_read, checks, run, runs, release, file, api_get, and the write tools "
+    "(pr_write, issue_write, triage, label, workflow_run)"
+)
 
 
 def retired(args: object) -> str:
