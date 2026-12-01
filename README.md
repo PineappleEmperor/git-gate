@@ -18,7 +18,8 @@ Agents never run `git push`, `git fetch` against GitHub, `gh` (reads included) o
 the sandbox boundary as bundles and body files:
 
 - Bundles end `.bundle`; body files end `.md` or `.txt`. No folder in the path may be dot-named
-  except `.tmp`, so `<repo>/.tmp/` is the place for both.
+  except `.tmp`, so `<repo>/.tmp/` is the place for both. A Claude Code worktree,
+  `.claude/worktrees/<name>/`, counts as a repo of its own, so its `.tmp/` works too.
 - Push: `git bundle create /abs/path/.tmp/x.bundle <branch> --not --remotes=origin`, then the
   gate's `push(repo, branch, bundle)`.
 - Fetch: the gate's `fetch(repo, bundle, have)`, then

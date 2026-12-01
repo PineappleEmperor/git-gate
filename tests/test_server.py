@@ -103,7 +103,8 @@ def test_instructions_carry_the_agent_steps():
         "git bundle create <dir>/.tmp/<name>.bundle <branch> --not --remotes=origin",
         "git fetch --prune <bundle> '+refs/heads/*:refs/remotes/origin/*'",
         "git for-each-ref --format='%(objectname)' refs/remotes/origin",
-        "bundle and body files must be *.bundle / *.md|*.txt outside dot directories (except .tmp)",
+        "bundle and body files must be *.bundle / *.md|*.txt with no dot directory below <dir> except .tmp",
+        ".claude/worktrees/<name>/",
         "gitgatepush <id>",
         "the user merges",
         "never use SSH",
@@ -120,7 +121,7 @@ def test_tool_docs_carry_the_exact_commands(env):
     assert "git for-each-ref --format='%(objectname)' refs/remotes/origin" in docs["fetch"]
     assert "git -C <path> reset --hard" in docs["clone"]
     for name in ("pr_write", "issue_write"):
-        assert "*.md" in docs[name] and "outside dot directories" in docs[name]
+        assert "*.md" in docs[name] and "no dot directory below <dir> except .tmp" in docs[name]
 
 
 def test_each_half_names_the_other(env):

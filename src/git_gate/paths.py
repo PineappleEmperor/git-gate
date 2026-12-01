@@ -10,6 +10,7 @@ contract instead, so it never reads or writes what the agent itself could not:
 
 - the real path is inside a workspace and outside the gate's own directories;
 - no component of it below the workspace root starts with ".", except one named exactly ".tmp";
+  a Claude Code worktree, .claude/worktrees/<name>/, counts as a workspace root of its own;
 - the name has the purpose's suffix: *.bundle for bundles, *.md or *.txt for body files;
 - reads take a regular file with one link only; writes replace only an absent name or such a file.
 """
@@ -65,6 +66,7 @@ def open_dir(rules: Rules, path: str | Path, what: str = "Directory"):
 
 
 SCRATCH = ".tmp"
+WORKTREES = (".claude", "worktrees")  # where Claude Code puts session worktrees: .claude/worktrees/<name>/
 EXCHANGE = {
     "bundle": ("Bundle", (".bundle",)),
     "body": ("Body file", (".md", ".txt")),
@@ -78,16 +80,23 @@ def _purpose(purpose: str) -> tuple[str, tuple[str, ...]]:
     return EXCHANGE[purpose]
 
 
+def _below_root(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """The parts below the root: a Claude Code worktree, .claude/worktrees/<name>/, is a root of its own."""
+    if parts[:2] == WORKTREES and len(parts) > 3 and not parts[2].startswith("."):
+        return parts[3:]
+    return parts
+
+
 def check_components(rules: Rules, real: Path, what: str) -> None:
-    """`real` is in a workspace, and no part of it below the workspace root is dot-named but .tmp."""
+    """`real` is in a workspace, and no part of it below the root is dot-named but .tmp."""
     check_inside(rules, real, what)
     for w in rules.workspaces:
         if real.is_relative_to(w):
-            for part in real.relative_to(w).parts:
+            for part in _below_root(real.relative_to(w).parts):
                 if part.startswith(".") and part != SCRATCH:
                     raise Refused(
                         f"{what} {real} is or sits under {part!r}: the gate exchanges no dot-named path "
-                        f"except {SCRATCH}/."
+                        f"except {SCRATCH}/, and .claude/worktrees/<name>/ for a worktree."
                     )
 
 
