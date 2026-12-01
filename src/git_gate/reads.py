@@ -13,7 +13,7 @@ import re
 from git_gate import Refused
 from git_gate.ci import Context, field, fit, listing, needs, number, text
 from git_gate.github import MAX_API, FromGitHub, GitHubError, RateLimited, Redirected
-from git_gate.writes import MAX_LABEL, _action, _given, _names, _show
+from git_gate.writes import ISSUE_ACTIONS, MAX_LABEL, PR_ACTIONS, _action, _given, _names, _show, writes_elsewhere
 
 # action -> (required, optional, at least one of), as in writes
 PR_READS = {
@@ -66,11 +66,12 @@ REVIEW_STATES = {
 # --- pr --------------------------------------------------------------------------------------------
 
 
-def pr(ctx: Context, repo: str, action: str, **kwargs) -> str:
-    """The read actions of the pr tool; its write actions are in writes."""
+def pr(ctx: Context, repo: str, action: str, *, tool: str, writer: str, **kwargs) -> str:
+    """The actions of the pull request read tool `tool`. A write action is refused naming `writer`."""
+    writes_elsewhere(tool, action, tuple(PR_READS), writer, tuple(PR_ACTIONS))
     ctx.rules.access(repo)
     given = _given(**kwargs)
-    _action("pr", action, PR_READS, given)
+    _action(tool, action, PR_READS, given)
     if action == "list":
         if "search" in given:
             return _pr_search(ctx, repo, **{k: given.get(k) for k in ("search", "state", "head", "base", "limit")})
@@ -167,11 +168,12 @@ def _pr_state(p: dict) -> str:
 # --- issue -----------------------------------------------------------------------------------------
 
 
-def issue(ctx: Context, repo: str, action: str, **kwargs) -> str:
-    """The read actions of the issue tool; its write actions are in writes."""
+def issue(ctx: Context, repo: str, action: str, *, tool: str, writer: str, **kwargs) -> str:
+    """The actions of the issue read tool `tool`. A write action is refused naming `writer`."""
+    writes_elsewhere(tool, action, tuple(ISSUE_READS), writer, tuple(ISSUE_ACTIONS))
     ctx.rules.access(repo)
     given = _given(**kwargs)
-    _action("issue", action, ISSUE_READS, given)
+    _action(tool, action, ISSUE_READS, given)
     if action == "list":
         if "search" in given:
             return _issue_search(ctx, repo, **{k: given.get(k) for k in ("search", "state", "labels", "limit")})
@@ -199,7 +201,7 @@ def _issue_view(ctx: Context, repo: str, n: int) -> str:
     lines = [
         f"Issue #{n} of {repo}: {field(found.get('title'))}",
         f"State: {state}"
-        + (" (a pull request: pr view shows its branches and reviews)" if found.get("pull_request") else ""),
+        + (" (a pull request: pr_read view shows its branches and reviews)" if found.get("pull_request") else ""),
         f"Author: {field((found.get('user') or {}).get('login'))}",
         f"Labels: {_labels(found) or '-'}",
         f"Assignees: {listing(assignees) or '-'}",

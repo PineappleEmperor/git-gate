@@ -24,8 +24,9 @@ def _release(root: Path, name: str, answer: dict, relay_aware: bool = True) -> P
     (rel / "src/git_gate").mkdir(parents=True)
     if relay_aware:
         (rel / "src/git_gate/call.py").write_text("")
+    (rel / "answer.json").write_text(json.dumps(answer))  # printed as is: quotes in it survive the shell
     script = rel / "bin/git-gate"
-    script.write_text(f"#!/bin/sh\necho \"$@\" > {rel}/argv\ncat > {rel}/stdin\necho '{json.dumps(answer)}'\n")
+    script.write_text(f'#!/bin/sh\necho "$@" > {rel}/argv\ncat > {rel}/stdin\ncat {rel}/answer.json\n')
     script.chmod(0o755)
     return rel
 
@@ -62,6 +63,27 @@ def test_relay_turns_answers_into_refusals(tmp_path, answer, message):
     _point(tmp_path, "r")
     with pytest.raises(Refused, match=message):
         Relay(tmp_path)("gh", {})
+
+
+def test_relay_names_a_rollback_past_this_conversations_tools(tmp_path):
+    """`current` rolled back to a release without pr_read: the agent learns why, and whose fix it is."""
+    _release(tmp_path, "old", {"refused": "git-gate has no tool 'pr_read'."})
+    _point(tmp_path, "old")
+    with pytest.raises(Refused) as e:
+        Relay(tmp_path)("pr_read", {})
+    assert str(e.value) == (
+        "git-gate has no tool 'pr_read'. The installed git-gate release is older than this conversation's; "
+        "ask the user to install a newer release."
+    )
+
+
+def test_relay_leaves_an_unknown_tools_refusal_alone(tmp_path):
+    """A name this release never registered is not a rollback: the child's refusal stands as it is."""
+    _release(tmp_path, "r", {"refused": "git-gate has no tool 'rm'."})
+    _point(tmp_path, "r")
+    with pytest.raises(Refused) as e:
+        Relay(tmp_path)("rm", {})
+    assert str(e.value) == "git-gate has no tool 'rm'."
 
 
 @pytest.mark.parametrize("key", ["ok", "refused", "error"])
@@ -214,14 +236,20 @@ def test_call_main_writes_a_private_log(tmp_path, monkeypatch):
 
 def test_call_tools_are_the_gates_tools():
     assert set(TOOLS) == {
-        "clone", "fetch", "push", "prune", "pr", "issue", "triage", "workflow_run", "label",
-        "checks", "run", "runs", "release", "file", "api_get", "repo_setup",
+        "clone", "fetch", "push", "prune", "pr_read", "pr_write", "issue_read", "issue_write", "triage",
+        "workflow_run", "label", "checks", "run", "runs", "release", "file", "api_get", "repo_setup",
     }  # fmt: skip
-    assert len(TOOLS) == 16
+    assert len(TOOLS) == 18
 
 
 def test_call_run(env):
     assert "reset --hard" in run("clone", {"repo": "me/app", "path": str(env.ws / "c")}, env.gate)["ok"]
+    for kind in ("pr", "issue"):
+        for tool, action in ((f"{kind}_read", "view"), (f"{kind}_write", "close")):
+            assert "allowlist" in run(tool, {"repo": "nobody/x", "action": action, "number": 1}, env.gate)["refused"]
+        assert run(kind, {"repo": "nobody/x", "action": "view", "number": 1}, env.gate) == {
+            "refused": f"git-gate has no tool {kind!r}."
+        }
     assert "allowlist" in run("triage", {"repo": "nobody/x", "number": 1, "add_labels": ["bug"]}, env.gate)["refused"]
     assert "allowlist" in run("label", {"repo": "nobody/x", "action": "create", "name": "x"}, env.gate)["refused"]
     assert "allowlist" in run("fetch", {"repo": "nobody/x", "bundle": str(env.ws / "f.bundle")}, env.gate)["refused"]

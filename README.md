@@ -1,10 +1,10 @@
 # git-gate
 
 An MCP server that gives sandboxed Claude Code agents GitHub access while the token stays outside
-the sandbox. Agents get `clone`, `fetch`, `push` and `prune`, typed reads (`pr` and `issue` views
-and lists, `checks`, `run`, `runs`, `release`, `file`, `api_get`) and typed writes (`pr`, `issue`,
-`triage`, `workflow_run`, `label`). There is no `gh`. Anything the gate will not do for an agent
-becomes a handover the user runs with `gitgatepush <id>`.
+the sandbox. Agents get `clone`, `fetch`, `push` and `prune`, typed reads (`pr_read` and
+`issue_read` views and lists, `checks`, `run`, `runs`, `release`, `file`, `api_get`) and typed
+writes (`pr_write`, `issue_write`, `triage`, `workflow_run`, `label`). There is no `gh`. Anything
+the gate will not do for an agent becomes a handover the user runs with `gitgatepush <id>`.
 
 - Design: [docs/superpowers/specs/2026-10-25-gate-rework-design.md](docs/superpowers/specs/2026-10-25-gate-rework-design.md)
   (current). The earlier [docs/design.md](docs/design.md) and [docs/plan.md](docs/plan.md) are
@@ -40,19 +40,20 @@ carries GitHub's text begins with a line marking it as GitHub content, and that 
 escapes and control characters.
 
 - `clone`, `fetch`, `push`, `prune`: git, through bundles (above).
-- `pr`: read with `view`, `list` (state open, closed, merged or all; head, base, limit, search) and
-  `diff`;
-  write with `create`, `edit`, `comment`, `review_comment`, `request_changes`, `close`, `reopen`,
-  `ready`.
-- `issue`: read with `view` (with the last 20 comments) and `list` (state, labels, limit, search);
-  write with `create`, `edit`, `comment`, `close`, `reopen`.
-- `search` on `pr` and `issue` `list` runs GitHub's issue search, one page, with `repo:<repo>` and
-  `is:pr` or `is:issue` put first by the gate. Text of at most 256 printable characters; refused if it
-  holds a `repo:`, `org:`, `user:` or `owner:` qualifier or `is:public`/`is:private` in any form
-  (quoted, negated, spaced), since GitHub ORs repeated `repo:` qualifiers, or `OR`, `AND`, `NOT`,
-  parentheses, backslashes or double quotes. Label names in a search get the same checks and may hold
-  no `x:` word at all. Without `state`, a search adds no state of its own, so an `is:merged` or
-  `is:closed` in the text decides. GitHub allows 30 searches a minute; a rate-limited search is
+- `pr_read`: `view`, `list` (state open, closed, merged or all; head, base, limit, search) and
+  `diff`. `pr_write`: `create`, `edit`, `comment`, `review_comment`, `request_changes`, `close`,
+  `reopen`, `ready`.
+- `issue_read`: `view` (with the last 20 comments) and `list` (state, labels, limit, search).
+  `issue_write`: `create`, `edit`, `comment`, `close`, `reopen`.
+- The read tools are separate from the write tools so that permission rules, which name a tool and
+  never its arguments, can allow `pr_read` and `issue_read` and ask for `pr_write` and `issue_write`.
+- `search` on `pr_read` and `issue_read` `list` runs GitHub's issue search, one page, with
+  `repo:<repo>` and `is:pr` or `is:issue` put first by the gate. Text of at most 256 printable
+  characters; refused if it holds a `repo:`, `org:`, `user:` or `owner:` qualifier or
+  `is:public`/`is:private` in any form (quoted, negated, spaced), since GitHub ORs repeated `repo:`
+  qualifiers, or `OR`, `AND`, `NOT`, parentheses, backslashes or double quotes. Label names in a
+  search get the same checks and may hold no `x:` word at all. Without `state`, a search adds no
+  state of its own, so an `is:merged` or `is:closed` in the text decides. GitHub allows 30 searches a minute; a rate-limited search is
   refused, not retried.
 - `checks(repo, ref, wait=False, timeout_minutes=20)`: whether CI passed on a pull request (`12` or
   `"#12"`), branch or commit SHA. One line per check run and commit status (name, state,
@@ -77,6 +78,7 @@ escapes and control characters.
   should be set up (a description, topics, a branch ruleset read from a `*.json` file in the
   workspace; optionally the first `main` as a bundle, kept as a push handover, and the names of
   Actions secrets it needs) and answers with `gitgatesetup <id>` for the user. It never calls GitHub.
+  Claude Code asks you before every `repo_setup` call, in every permission mode.
   See [Repo setup](#repo-setup).
 
 With `wait=true`, `checks` and `run` poll GitHub inside the one call: every 15 s, then 30 s, then
@@ -131,6 +133,10 @@ relay release need one restart, to replace their old server. The tool list is th
 a conversation keeps the tools of the release it started on, so **new tools appear only in
 conversations started after the install**. A conversation started before `gh` was retired still
 lists it; each call refuses and names the tool that replaces the command.
+
+Permission rules that name `pr` or `issue` (in Claude Code `mcp__git-gate__pr`, in Antigravity
+`mcp(git-gate/pr)`) do not match the new tools. Rewrite them for `pr_read`, `pr_write`, `issue_read`
+and `issue_write`.
 
 ## Configure
 

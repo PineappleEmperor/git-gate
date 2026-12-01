@@ -31,11 +31,11 @@ PR_ACTIONS = {
     "create": ({"title", "head"}, {"body_file", "base", "draft"}, set()),
     "edit": ({"number"}, {"title", "body_file", "base"}, {"title", "body_file", "base"}),
     "comment": ({"number", "body_file"}, set(), set()),
+    "review_comment": ({"number", "body_file"}, set(), set()),
+    "request_changes": ({"number", "body_file"}, set(), set()),
     "close": ({"number"}, set(), set()),
     "reopen": ({"number"}, set(), set()),
     "ready": ({"number"}, set(), set()),
-    "review_comment": ({"number", "body_file"}, set(), set()),
-    "request_changes": ({"number", "body_file"}, set(), set()),
 }
 ISSUE_ACTIONS = {
     "create": ({"title"}, {"body_file"}, set()),
@@ -104,13 +104,12 @@ def _show(value: object) -> str:
     return text if len(text) <= 60 else text[:57] + "..."
 
 
-def _action(tool: str, action: object, actions: dict, given: dict, reads: Sequence[str] = ()) -> None:
-    """`action` is one of `actions`, with its required arguments and nothing it does not take.
-    `reads` are the tool's read actions, named in the refusal of an unknown action."""
+def _action(tool: str, action: object, actions: dict, given: dict) -> None:
+    """`action` is one of `actions`, with its required arguments and nothing it does not take."""
     if isinstance(action, str) and action.lower() in NOT_ACTIONS:
         raise Refused(NOT_ACTIONS[action.lower()])
     if not isinstance(action, str) or action not in actions:
-        raise Refused(f"{tool} has no action {_show(action)}; use one of {', '.join([*reads, *actions])}.")
+        raise Refused(f"{tool} has no action {_show(action)}; use one of {', '.join(actions)}.")
     required, optional, one_of = actions[action]
     missing = sorted(required - given.keys())
     if missing:
@@ -120,6 +119,27 @@ def _action(tool: str, action: object, actions: dict, given: dict, reads: Sequen
         raise Refused(f"{tool} {action} does not take {', '.join(extra)}.")
     if one_of and not one_of & given.keys():
         raise Refused(f"{tool} {action} needs at least one of {', '.join(sorted(one_of))} to change.")
+
+
+def _and(names: Sequence[str]) -> str:
+    """The names as prose: "view", "view and list", "view, list and diff"."""
+    *rest, last = names
+    return f"{', '.join(rest)} and {last}" if rest else last
+
+
+def writes_elsewhere(tool: str, action: object, reads: Sequence[str], writer: str, writes: Sequence[str]) -> None:
+    """A read tool refuses a write action by naming the tool that does it."""
+    if isinstance(action, str) and action in writes:
+        raise Refused(
+            f"{tool} has no action {_show(action)}; it reads ({', '.join(reads)}). "
+            f"Use {writer} for {', '.join(writes)}."
+        )
+
+
+def reads_elsewhere(tool: str, action: object, reader: str, reads: Sequence[str]) -> None:
+    """A write tool refuses a read action by naming the tool that does it."""
+    if isinstance(action, str) and action in reads:
+        raise Refused(f"{tool} has no action {_show(action)}; use {reader} for {_and(reads)}.")
 
 
 def _given(**kwargs) -> dict:
@@ -192,17 +212,16 @@ def pr(
     base: str | None = None,
     head: str | None = None,
     draft: bool = False,
-    state: str | None = None,
-    limit: int | None = None,
-    search: str | None = None,
-    reads: Sequence[str] = (),
+    *,
+    tool: str,
+    reads: Sequence[str],
+    reader: str,
 ) -> str:
+    """The actions of the pull request write tool `tool`. A read action in `reads` is refused naming `reader`."""
+    reads_elsewhere(tool, action, reader, reads)
     ctx.rules.require_write(repo)
-    given = _given(
-        number=number, title=title, body_file=body_file, base=base, head=head, draft=draft, state=state, limit=limit,
-        search=search,
-    )  # fmt: skip
-    _action("pr", action, PR_ACTIONS, given, reads)
+    given = _given(number=number, title=title, body_file=body_file, base=base, head=head, draft=draft)
+    _action(tool, action, PR_ACTIONS, given)
     n = _number(number, "number") if "number" in given else None
     if title is not None:
         _line(title, "title", MAX_TITLE)
@@ -244,17 +263,16 @@ def issue(
     number: int | None = None,
     title: str | None = None,
     body_file: str | None = None,
-    state: str | None = None,
-    labels: Sequence[str] | None = None,
-    limit: int | None = None,
-    search: str | None = None,
-    reads: Sequence[str] = (),
+    *,
+    tool: str,
+    reads: Sequence[str],
+    reader: str,
 ) -> str:
+    """The actions of the issue write tool `tool`. A read action in `reads` is refused naming `reader`."""
+    reads_elsewhere(tool, action, reader, reads)
     ctx.rules.require_write(repo)
-    given = _given(
-        number=number, title=title, body_file=body_file, state=state, labels=labels, limit=limit, search=search
-    )
-    _action("issue", action, ISSUE_ACTIONS, given, reads)
+    given = _given(number=number, title=title, body_file=body_file)
+    _action(tool, action, ISSUE_ACTIONS, given)
     n = _number(number, "number") if "number" in given else None
     if title is not None:
         _line(title, "title", MAX_TITLE)

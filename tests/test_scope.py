@@ -1,9 +1,12 @@
 """A call reaches only the repos and the folder of the session it comes from (v2 rules)."""
 
+import json
+
 import pytest
 
-from conftest import call, commit, git, push
+from conftest import TOKEN, FakeOpener, call, commit, git, push
 from git_gate import Refused, gate
+from git_gate.github import GitHub
 
 
 @pytest.fixture
@@ -74,6 +77,23 @@ def test_a_read_grant_reads_but_does_not_write(scoped, monkeypatch):
     assert "Wrote 1 branch(es)" in call(scoped, "fetch", repo="me/app", bundle=str(bundle))
     with pytest.raises(Refused, match=f"This session \\({scoped.other}\\) can only read me/app"):
         call(scoped, "prune", repo="me/app", branch="feat")
+
+
+def test_a_read_grant_reaches_pr_read_but_not_pr_write(scoped, monkeypatch):
+    monkeypatch.chdir(scoped.other)
+    client = GitHub(TOKEN)
+    client._opener = FakeOpener({("GET", "repos/me/app/pulls?state=open&sort=updated&direction=desc&per_page=30"): []})
+    scoped.gate.github = lambda token: client
+    out = scoped.gate.dispatch("pr_read", {"repo": "me/app", "action": "list"})
+    assert "No pull requests of me/app match (state open)." in out
+    with pytest.raises(Refused, match=f"This session \\({scoped.other}\\) can only read me/app"):
+        scoped.gate.dispatch("pr_write", {"repo": "me/app", "action": "close", "number": 12})
+    assert [m for m, _, _ in client._opener.calls] == ["GET"]  # the refused write asked GitHub nothing
+    lines = [json.loads(line) for line in (scoped.state / "audit.log").read_text().splitlines()]
+    assert [(x["tool"], x["access"], x["outcome"]) for x in lines] == [
+        ("pr_read", "read", "ok"),
+        ("pr_write", "read", "refused"),
+    ]
 
 
 def test_files_are_exchanged_only_inside_the_sessions_folder(scoped):
