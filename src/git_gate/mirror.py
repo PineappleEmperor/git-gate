@@ -24,7 +24,18 @@ INIT_TIMEOUT = 60
 INCOMING = "refs/gate/incoming/"
 HANDOVER_REF = re.compile(r"refs/gate/handover/[0-9]+")  # identifier patterns: fullmatch only
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-LINK_MODES = ("120000", "160000")  # symlink, gitlink
+SYMLINK = "120000"
+LINK_MODES = (SYMLINK, "160000")  # symlink, gitlink
+FILE_MODES = ("100644", "100755")
+MAX_HOPS = 40  # symlinks followed from one link, as many as Linux follows
+WORKFLOWS = ".github/workflows/"
+# A workflow step or job that uses an action or reusable workflow at a ref: fullmatch only. Nothing
+# that means anything to a shell or to YAML fits in the ref or the comment.
+USES = re.compile(
+    r"(?P<lead>\s*(?:-\s+)?uses:\s+)(?P<quote>[\"']?)(?P<name>[\w.-]+/[\w./-]+)@(?P<ref>[\w./-]+)(?P=quote)"
+    r"(?:[ \t]+#[ \t]*[\w./ -]*)?[ \t]*",
+    re.ASCII,
+)
 MISSING_PREREQS = ("lacks these prerequisite commits", "Repository lacks")
 BUNDLE_HOWTO = "git bundle create <file> {branch} --not --remotes=origin"
 FIRST_PUSH_HOWTO = "The first-push bundle must hold {branch}'s complete history; make it with: {command}"
@@ -45,6 +56,15 @@ class Protected:
 
     def __bool__(self) -> bool:
         return self.files != ()
+
+
+@dataclass(frozen=True)
+class MergeChanges:
+    """What `Mirror.merge_changes` found: the protected files a merge changes. `bumps` are the workflow
+    files where it only moves `uses:` versions, which the caller may allow; `files` are all the others."""
+
+    files: tuple[str, ...]
+    bumps: tuple[str, ...]
 
 
 class Mirror:
@@ -318,6 +338,103 @@ class Mirror:
         out = self._git(repo, rules, ["ls-tree", "-r", "-z", "--full-tree", _oid(sha)]).stdout
         return [path for meta, _, path in (e.partition("\t") for e in out.split("\0")) if meta[:6] in LINK_MODES]
 
+    # --- merging a branch into the default branch -----------------------------------------
+
+    def merge_changes(self, repo: str, sha: str, default_tip: str, patterns, rules: Rules) -> MergeChanges:
+        """The protected files that merging `sha` into the default branch would change there.
+
+        The merge is made here, as a tree, and compared with the default branch's tip, so what counts
+        is what main would get: an edit that follows main's rename into the workflows, or an old file
+        that criss-cross history brings back, is found, and a file only main changed is not.
+
+        A path is protected when a handover pattern covers it; when it is a symlink or gitlink that
+        can reach one; and when a protected symlink leads to it (`_link_targets`). A conflict is refused.
+        """
+        sha, tip = _oid(sha), _oid(default_tip)
+        merged = self._git(repo, rules, ["merge-tree", "--write-tree", "--no-messages", tip, sha], check=False)
+        if merged.returncode == 1:
+            raise Refused(f"{sha[:12]} conflicts with the default branch at {tip[:12]}.")
+        if merged.returncode != 0:
+            raise Refused(f"git merge-tree failed:\n{_tail(merged.stderr)}")
+        tree = _oid(merged.stdout.partition("\n")[0])
+        raw = self._git(
+            repo, rules, ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", tip, tree]
+        ).stdout
+        entries = raw.split("\0")
+        targets = self._link_targets(repo, tip, patterns, rules)
+        files, bumps = [], []
+        for meta, path in zip(entries[::2], entries[1::2], strict=False):
+            old_mode, new_mode, old, new, _ = meta.removeprefix(":").split(" ")
+            link = old_mode in LINK_MODES or new_mode in LINK_MODES
+            covered = protected(path, patterns)
+            if not (
+                covered
+                or any(_leads_to(t, path) or (link and _leads_to(path, t)) for t in targets)
+                or (link and reaches(path, patterns))
+            ):
+                continue
+            bump = (
+                path.startswith(WORKFLOWS)
+                and old_mode == new_mode
+                and old_mode in FILE_MODES
+                and _only_versions(self._blob(repo, old, rules), self._blob(repo, new, rules))
+            )
+            (bumps if bump else files).append(path)
+        return MergeChanges(tuple(sorted(files)), tuple(sorted(bumps)))
+
+    def _blob(self, repo: str, oid: str, rules: Rules) -> str:
+        return self._git(repo, rules, ["cat-file", "blob", _oid(oid)]).stdout
+
+    def _link_targets(self, repo: str, tip: str, patterns, rules: Rules) -> set[str]:
+        """Every path that a protected symlink in `tip` leads through or to, existing or not.
+
+        Links are followed to the end, one path component at a time, so linked folders on the way
+        count. A target outside the repository is no path in it, and a loop is refused.
+        """
+        links = {}
+        for entry in self._git(repo, rules, ["ls-tree", "-r", "-z", "--full-tree", tip]).stdout.split("\0"):
+            meta, _, path = entry.partition("\t")
+            if meta[:6] == SYMLINK:
+                links[path] = meta.split(" ")[2]
+        contents: dict[str, str] = {}
+
+        def target(path: str) -> str:
+            if path not in contents:
+                contents[path] = self._blob(repo, links[path], rules)
+            return contents[path]
+
+        found: set[str] = set()
+        for start in links:
+            if not (protected(start, patterns) or reaches(start, patterns)):
+                continue
+            at, todo, hops = start.split("/")[:-1], target(start).split("/"), 1
+            if target(start).startswith("/"):
+                continue
+            while todo:
+                part = todo.pop(0)
+                if part in ("", "."):
+                    continue
+                if part == "..":
+                    if not at:
+                        break
+                    at.pop()
+                    continue
+                at.append(part)
+                here = "/".join(at)
+                if here not in links:
+                    continue
+                hops += 1
+                if hops > MAX_HOPS:
+                    raise Refused(f"{start} is a symlink loop on the default branch.")
+                found.add(here)
+                if target(here).startswith("/"):
+                    break
+                at.pop()
+                todo = target(here).split("/") + todo
+            else:
+                found.add("/".join(at))
+        return found
+
     # --- handover refs ------------------------------------------------------------------
 
     def keep(self, repo: str, ref: str, sha: str, rules: Rules) -> None:
@@ -354,6 +471,26 @@ def reaches(path: str, patterns) -> bool:
         if parts[0] == "**" or any(p.full_match("/".join(parts[:k])) for k in range(1, len(parts) + 1)):
             return True
     return False
+
+
+def _leads_to(target: str, path: str) -> bool:
+    """Whether `path` is `target` or below it, ignoring case; "" is the repository's root."""
+    target, path = target.casefold(), path.casefold()
+    return target in ("", path) or path.startswith(f"{target}/")
+
+
+def _only_versions(old: str, new: str) -> bool:
+    """Whether two workflow texts differ only in the refs, and their comments, of `uses:` lines."""
+    before, after = old.split("\n"), new.split("\n")
+    if len(before) != len(after):
+        return False
+    for a, b in zip(before, after, strict=True):
+        if a == b:
+            continue
+        was, now = USES.fullmatch(a), USES.fullmatch(b)
+        if not was or not now or was.group("lead", "quote", "name") != now.group("lead", "quote", "name"):
+            return False
+    return True
 
 
 def comparison(remote: str | None, default_tip: str | None) -> tuple[str, ...]:
