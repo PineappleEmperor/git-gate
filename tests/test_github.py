@@ -1,3 +1,4 @@
+import http.client
 import io
 import json
 import urllib.error
@@ -7,7 +8,17 @@ import pytest
 
 from conftest import URL, FakeDownloads, FakeOpener, FakeResponse
 from git_gate import Refused
-from git_gate.github import MAX_LOG, FromGitHub, GitHub, GitHubError, RateLimited, Redirected, _SameHostRedirects
+from git_gate.github import (
+    MAX_LOG,
+    Answer,
+    FromGitHub,
+    GitHub,
+    GitHubError,
+    NoAnswer,
+    RateLimited,
+    Redirected,
+    _SameHostRedirects,
+)
 
 
 def make(replies=None):
@@ -50,6 +61,106 @@ def test_rules_403_without_a_readable_body_refuses():
     gh = make({RULES: 403})
     with pytest.raises(Refused, match="403"):
         gh.rule_types("me/app", "main")
+
+
+MERGE = ("PUT", "repos/me/app/pulls/7/merge-async")
+UUID = "0a1b2c3d-0000-4000-8000-123456789abc"
+REQUEST = ("GET", f"repos/me/app/pulls/7/merge-async/{UUID}")
+
+
+def failed(status: int, body: object, headers: dict | None = None) -> urllib.error.HTTPError:
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return urllib.error.HTTPError("u", status, "status", headers or {}, io.BytesIO(data))
+
+
+def merge(gh) -> Answer:
+    return gh.merge_async("me/app", 7, "a" * 40, "feat: x", "why")
+
+
+def test_the_merge_request_is_a_squash_that_bypasses_nothing():
+    gh = make({MERGE: FakeResponse(b'{"status": "pending"}', status=202)})
+    assert merge(gh) == Answer(202, {"status": "pending"}, False, "")
+    body = {
+        "sha": "a" * 40, "merge_method": "squash", "commit_title": "feat: x", "commit_message": "why",
+        "merge_action": "default", "bypass_rules": False,
+    }  # fmt: skip
+    assert gh._opener.calls == [(*MERGE, body)]
+    assert gh._opener.headers[0]["x-github-api-version"] == "2026-03-10"
+    gh.comment("me/app", 7, "hi")
+    assert gh._opener.headers[1]["x-github-api-version"] == "2022-11-28"
+
+
+def test_a_merge_requests_state_is_read_by_its_id():
+    gh = make({REQUEST: {"status": "merged", "details": {"sha": "b" * 40}}})
+    answer = gh.merge_request("me/app", 7, UUID)
+    assert (answer.status, answer.data["details"]["sha"]) == (200, "b" * 40)
+    assert gh._opener.headers[0]["x-github-api-version"] == "2026-03-10"
+
+
+@pytest.mark.parametrize("uuid", ["", "..", "a/b", "a?b", "a" * 65, "x\n", None, 7])
+def test_an_id_that_is_no_id_is_never_put_in_a_url(uuid):
+    gh = make()
+    with pytest.raises(Refused, match="merge request id"):
+        gh.merge_request("me/app", 7, uuid)
+    assert gh._opener.calls == []
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "message", "limited"),
+    [
+        (400, {}, "Pull Request is closed", False),
+        (409, {}, "already enqueued", False),
+        (403, {}, "Resource not accessible", False),
+        (403, {"x-ratelimit-remaining": "0"}, "no", True),
+        (429, {}, "slow down", True),
+        (502, {}, "Bad gateway", False),
+    ],
+)
+def test_an_error_is_an_answer_with_its_body(status, headers, message, limited):
+    body = {"message": message, "details": {"uuid": UUID}}
+    assert merge(make({MERGE: failed(status, body, headers)})) == Answer(status, body, limited, message)
+
+
+def test_what_github_said_is_cleaned():
+    answer = merge(make({MERGE: failed(422, {"message": "bad\x1b[31m tok", "errors": [{"message": "worse"}]})}))
+    assert "\x1b" not in answer.said and "tok" not in answer.said.replace("[token]", "")
+    assert "worse" in answer.said
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        urllib.error.URLError("refused"),
+        TimeoutError("timed out"),
+        http.client.RemoteDisconnected("gone"),
+        http.client.IncompleteRead(b""),
+        ConnectionResetError("reset"),
+        Redirected("elsewhere", "https://x"),
+        b"<html>",
+        b"\xff",
+        b"[]",
+        failed(502, b"<html>"),
+    ],
+)
+def test_no_readable_answer_is_its_own_refusal(reply):
+    """The request may have arrived, so the caller must not take this for a no."""
+    with pytest.raises(NoAnswer):
+        merge(make({MERGE: reply}))
+
+
+@pytest.mark.parametrize(
+    ("repo", "private"),
+    [
+        ({"private": True, "visibility": "private"}, True),
+        ({"private": False, "visibility": "public"}, False),
+        ({"private": True, "visibility": "internal"}, False),
+        ({"private": True}, False),
+        ({"visibility": "private"}, False),
+        ({"private": "true", "visibility": "private"}, False),
+    ],
+)
+def test_only_a_clear_yes_is_private(repo, private):
+    assert make({("GET", "repos/me/app"): repo}).is_private("me/app") is private
 
 
 def test_rules_404_means_no_rules():
