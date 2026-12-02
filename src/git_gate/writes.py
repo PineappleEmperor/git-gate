@@ -2,8 +2,8 @@
 
 Each tool takes named, checked parameters and calls one `GitHub` method per change. Every
 argument is checked before the first call that writes, so a refusal never follows a partial write.
-Approving and merging are not actions: the token acts as the user, so either would be the user
-signing off their own agent's work.
+Approving is not an action: the token acts as the user, so it would be the user signing off their own
+agent's work. Merging is not one either: it has a tool of its own (`merge.py`), which the user switches on.
 """
 
 import fnmatch
@@ -53,7 +53,8 @@ RUN_ACTIONS = {"rerun": "Reran", "rerun_failed": "Reran the failed jobs of", "ca
 NOT_ACTIONS = {
     "approve": "Approving is the user's: the token acts as the user, so an approval here would be the user "
     "signing off their own agent's work. Ask the user to review the pull request on GitHub.",
-    "merge": "Merging is the user's: it lands code on the base branch. Ask the user to merge on GitHub.",
+    "merge": "Merging is not one of this tool's actions. Unless a tool in your list merges, it is the user's: ask "
+    "them to merge on GitHub, and do not ask for merging to be switched on.",
 }
 STATES = {"close": "closed", "reopen": "open"}
 

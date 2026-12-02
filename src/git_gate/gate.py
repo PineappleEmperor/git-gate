@@ -20,8 +20,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import NoReturn
 
-from git_gate import Refused, ci, ghpolicy, reads, setup, writes
-from git_gate.call import RETIRED, TOOLS, audit, log_error
+from git_gate import Refused, ci, ghpolicy, merge, reads, setup, writes
+from git_gate.call import HIDDEN, RETIRED, TOOLS, audit, log_error
 from git_gate.config import REPO_RE, Rules, check_enabled, config_dir, load_rules, load_token, state_dir
 from git_gate.github import FromGitHub, GitHub
 from git_gate.gitops import MAX_STDERR, Git
@@ -101,7 +101,7 @@ class Gate:
 
     def dispatch(self, tool: str, kwargs: dict) -> str:
         """Run the named tool with `kwargs` through `call`: the one place a tool name becomes a method."""
-        if tool not in TOOLS + RETIRED:
+        if tool not in TOOLS + HIDDEN + RETIRED:
             raise Refused(f"git-gate has no tool {tool!r}.")
         if not isinstance(kwargs, dict):
             raise Refused(f"{tool}: the arguments must be a JSON object.")
@@ -398,8 +398,10 @@ class Gate:
 
     def prune(self, rules: Rules, token: str, repo: str, branch: str) -> str:
         rules.require_write(repo)
+        return self._prune(rules, self.github(token), repo, branch)
+
+    def _prune(self, rules: Rules, api: GitHub, repo: str, branch: str) -> str:
         self.git.check_branch(branch, rules)
-        api = self.github(token)
         default = api.default_branch(repo)
         self._require_unprotected(rules, api, repo, branch, default)
         info = api.branch(repo, branch)
@@ -461,10 +463,46 @@ class Gate:
         head: str | None = None,
         draft: bool = False,
     ) -> str:
-        return writes.pr(
-            self._writes(rules, token), repo, action, number=number, title=title, body_file=body_file, base=base,
-            head=head, draft=draft, tool="pr_write", reads=tuple(reads.PR_READS), reader="pr_read",
+        def write() -> str:
+            return writes.pr(
+                self._writes(rules, token), repo, action, number=number, title=title, body_file=body_file, base=base,
+                head=head, draft=draft, tool="pr_write", reads=tuple(reads.PR_READS), reader="pr_read",
+            )  # fmt: skip
+
+        if action != "edit" or base is None or type(number) is not int:
+            return write()
+        # A merge checks the branch it goes into, and GitHub's merge call cannot name one.
+        rules.require_write(repo)
+        with self.git.try_lock(merge.lock_key(repo, number)) as held:
+            if not held or merge.in_progress(self.github(token), self._merges(), repo, number):
+                raise Refused(
+                    f"Not changing the base of #{number}: a merge of this pull request is in progress. Try again later."
+                )
+            return write()
+
+    def _merges(self) -> merge.Merges:
+        return merge.Merges(self.state, self.clock)
+
+    @_untrusted
+    def pr_merge(
+        self,
+        rules: Rules,
+        token: str,
+        repo: str,
+        number: int,
+        sha: str,
+        title: str,
+        body_file: str | None = None,
+        deploys: bool = False,
+        delete_branch: bool = False,
+    ) -> str:
+        api = self.github(token)
+        ctx = merge.Context(
+            rules, token, api, self.git, self.mirror, self._merges(), self._ci(rules, token, repo), self.sleep,
+            self.monotonic, functools.partial(self._rules_now, token),
+            functools.partial(self._prune, rules, api, repo), _note,
         )  # fmt: skip
+        return merge.merge(ctx, repo, number, sha, title, body_file, deploys, delete_branch)
 
     @_untrusted
     def issue_read(
@@ -611,11 +649,16 @@ class Gate:
         """The checks `call` made before the tool ran, made again: a wait outlasts them. The off
         switch, the session's read access to `repo` under the rules as they are now, and the token,
         which must still be the one this call holds (its replies are scrubbed of that one)."""
+        self._rules_now(token).access(repo)
+
+    def _rules_now(self, token: str) -> Rules:
+        """The session's rules as they are now, refused when the gate is off or its token is another."""
         check_enabled(self.config)
         rules, now = self._load()
-        rules.scoped(_cwd()).access(repo)
+        rules = rules.scoped(_cwd())
         if now != token:
             raise Refused("The gate's token changed while waiting; call again to wait with the new one.")
+        return rules
 
     @_untrusted
     def checks(
@@ -666,11 +709,16 @@ class Gate:
         raise Refused(ghpolicy.retired(args))
 
 
-def _note_polls(polls: int, waited: float) -> None:
-    """A CI tool's GitHub polls and seconds slept between them, for its audit line."""
+def _note(**fields) -> None:
+    """Fields the running tool adds to its audit line."""
     extra = _AUDIT_EXTRA.get(None)
     if extra is not None:
-        extra.update(polls=polls, waited_s=round(waited))
+        extra.update(fields)
+
+
+def _note_polls(polls: int, waited: float) -> None:
+    """A CI tool's GitHub polls and seconds slept between them, for its audit line."""
+    _note(polls=polls, waited_s=round(waited))
 
 
 def _stale_refusal(branch: str, default: str, stale: tuple[str, ...]) -> str:

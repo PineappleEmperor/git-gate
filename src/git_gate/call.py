@@ -17,7 +17,9 @@ from pathlib import Path
 from git_gate import Refused
 from git_gate.config import state_dir
 
-# The only list of tool names: the server registers exactly these, and Gate.dispatch accepts only these.
+# The only lists of tool names: the server registers TOOLS always and HIDDEN only in a session that may
+# use them, and Gate.dispatch accepts only these and RETIRED.
+HIDDEN = ("pr_merge",)
 TOOLS = (
     "clone", "fetch", "push", "prune", "pr_read", "pr_write", "issue_read", "issue_write", "triage",
     "workflow_run", "label", "checks", "run", "runs", "release", "file", "api_get", "repo_setup",

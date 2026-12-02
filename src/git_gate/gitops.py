@@ -133,12 +133,26 @@ class Git:
         finally:
             tmp.unlink(missing_ok=True)
 
+    def _lock_path(self, key: str) -> Path:
+        return self.state / "locks" / f"{hashlib.sha256(key.encode()).hexdigest()[:24]}.lock"
+
     @contextmanager
     def lock(self, key: str):
-        path = self.state / "locks" / f"{hashlib.sha256(key.encode()).hexdigest()[:24]}.lock"
-        with open(path, "w") as f:
+        with open(self._lock_path(key), "w") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             yield
+
+    @contextmanager
+    def try_lock(self, key: str):
+        """The same lock without waiting: gives True, or False when another holder has it."""
+        with open(self._lock_path(key), "w") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held = False
+            else:
+                held = True
+            yield held
 
     def check_branch(self, branch: str, rules: Rules) -> None:
         if not branch or branch.startswith("-") or branch == "HEAD":
