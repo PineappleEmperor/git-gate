@@ -143,6 +143,20 @@ def test_an_edit_of_what_a_protected_link_leads_to_is_found(repo, links, edit):
     assert repo.changes() == MergeChanges((edit,), ())
 
 
+@pytest.mark.parametrize(
+    "links", [{"Cur": "scripts"}, {"Cur": "scripts", "cur": "other"}, {"Cur": "o", "cur": "scripts"}]
+)
+def test_linked_folders_on_the_way_are_found_in_any_case(repo, links):
+    """On a file system that ignores case, the link leads through whichever of them is there."""
+    repo.write({"scripts/hook.sh": "#!/bin/sh"})
+    for path, target in links.items():
+        repo.link(path, target)
+    repo.link(".githooks/pre-push", "../cur/hook.sh")
+    repo.branch()
+    repo.write({"scripts/hook.sh": "changed"})
+    assert repo.changes() == MergeChanges(("scripts/hook.sh",), ())
+
+
 def test_an_unrelated_edit_beside_protected_links_passes(repo):
     repo.write({"scripts/hook.sh": "#!/bin/sh"})
     repo.link(".githooks/pre-push", "../scripts/hook.sh")

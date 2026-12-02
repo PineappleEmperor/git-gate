@@ -160,14 +160,18 @@ lock is held and skip the rest:
 - The pull request is already merged with head `sha`. The reply names the branch and commit and says this
   call did not merge it. `delete_branch` still applies, and no merge is sent.
 - The gate has a record of a merge of this repo, pull request and `sha` in progress. It follows that
-  request, or without an id reads the pull request. If that shows no merge in progress or done, the record
-  is dropped and the checks run as for a new call.
+  request, or without an id reads the pull request. If that shows no merge in progress or done, the checks
+  run as for a new call. A record without an id stays until the next request replaces it, since an open
+  pull request cannot show whether GitHub is still merging it.
+
+A refusal before the request, or GitHub's refusal of it, is checked against the pull request first: if it
+merged at `sha` meanwhile, the reply says it is already merged.
 
 The record is written to the gate's state directory just before the `PUT`, without an id, and gets the id
 from the 202 or 409. A definite refusal, `merged`, `enqueued`, `failed` or a 404 drops it; after a 404 the
 gate reads the pull request to say what happened. It expires after 24 hours, as GitHub's result does.
-Before `pr_write edit` refuses a base change over a record, it looks up the request, or the pull request
-when there is no id, so a finished merge does not block it.
+Before `pr_write edit` refuses a base change over a record, it looks up the request, so a finished merge
+does not block it. A record without an id blocks it for 10 minutes.
 
 ### Checks
 

@@ -497,10 +497,15 @@ class Gate:
         delete_branch: bool = False,
     ) -> str:
         api = self.github(token)
+
+        def delete(branch: str) -> str:
+            now = self._rules_now(token)  # the merge may have taken minutes
+            now.require_write(repo)
+            return self._prune(now, api, repo, branch)
+
         ctx = merge.Context(
             rules, token, api, self.git, self.mirror, self._merges(), self._ci(rules, token, repo), self.sleep,
-            self.monotonic, functools.partial(self._rules_now, token),
-            functools.partial(self._prune, rules, api, repo), _note,
+            self.monotonic, functools.partial(self._rules_now, token), delete, _note,
         )  # fmt: skip
         return merge.merge(ctx, repo, number, sha, title, body_file, deploys, delete_branch)
 

@@ -505,10 +505,51 @@ def test_a_poll_that_fails_reads_the_pull_request(m, poll):
     assert "unknown" in merge(m)
 
 
-def test_switching_the_gate_off_mid_merge_is_no_refusal(m):
+def test_switching_the_gate_off_mid_merge_stops_polling_and_is_no_refusal(m):
     m.api.polls = [POLL_PENDING, POLL_MERGED]
     m.api.when_polled = lambda: (m.cfg / "disabled").touch()
-    assert "Merged" in merge(m)
+    assert "unknown" in merge(m)
+    assert m.api.polled == [UUID]
+
+
+def test_switching_the_gate_off_mid_merge_still_reports_a_merge(m):
+    def off():
+        (m.cfg / "disabled").touch()
+        m.api.finish()
+
+    m.api.polls = [POLL_PENDING]
+    m.api.when_polled = off
+    assert "Merged pull request #7" in merge(m)
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [
+        lambda m: (m.cfg / "disabled").touch(),
+        lambda m: write_rules(m, 'read = ["me/app"]\n'),
+        lambda m: write_rules(m, 'repo = "me/other"\n'),
+    ],
+)
+def test_the_branch_is_left_when_the_user_stopped_the_gate_mid_merge(m, stop):
+    m.api.when_polled = lambda: stop(m)
+    out = merge(m, delete_branch=True)
+    assert "Merged pull request #7" in out and "branch is left" in out
+    assert m.api.deleted == []
+
+
+def test_a_pull_request_that_reads_as_something_else_is_unknown(m):
+    def lost(*args):
+        m.api.pull = lambda repo, number: [1]
+        raise NoAnswer("lost")
+
+    m.api.merge_async = lost
+    assert "unknown" in merge(m)
+
+
+def test_a_branch_github_deleted_itself_is_gone(m):
+    m.api.when_polled = lambda: git("update-ref", "-d", "refs/heads/topic", cwd=m.bare)
+    out = merge(m, delete_branch=True)
+    assert "topic is already gone" in out and "branch is left" not in out
 
 
 # --- calling again ------------------------------------------------------------------------------
@@ -559,6 +600,69 @@ def test_a_pull_request_merged_by_someone_else_during_the_checks_is_merged(m):
     m.api.before_put = m.api.finish
     out = merge(m)
     assert "already merged into main" in out and "did not merge it" in out and m.api.sent == []
+
+
+def test_a_merge_that_took_its_branch_along_during_the_checks_is_merged(m):
+    def merged():
+        m.api.finish()
+        git("update-ref", "-d", "refs/heads/topic", cwd=m.bare)
+
+    m.api.before_put = merged
+    assert "already merged into main" in merge(m) and m.api.sent == []
+
+
+def test_a_merge_that_landed_while_mergeable_was_unknown_is_merged(m):
+    m.api.pr["mergeable"] = None
+    m.time.during = m.api.finish
+    assert "already merged into main" in merge(m) and m.api.sent == []
+
+
+def test_a_merge_that_landed_before_a_check_started_is_merged(m):
+    def merged():
+        m.api.finish()
+        m.api.runs.append(check_run("closed", "in_progress", None))
+
+    m.api.runs = [check_run(started_at=None)]
+    m.time.during = lambda: m.api.pr["merged"] or merged()
+    assert "already merged into main" in merge(m) and m.api.sent == []
+
+
+@pytest.mark.parametrize("put", [answer(400, said="Pull Request is closed"), answer(409, "pending", uuid=UUID)])
+def test_a_no_because_someone_else_just_merged_it_is_merged(m, put):
+    real = m.api.merge_async
+
+    def beaten(*args):
+        m.api.finish()
+        return real(*args)
+
+    m.api.put, m.api.merge_async = put, beaten
+    out = merge(m)
+    assert "already merged into main" in out and "did not merge it" in out
+
+
+def test_a_refused_retry_keeps_the_record_of_a_request_that_may_be_merging(m):
+    m.api.put = NoAnswer("lost")
+    assert "unknown" in merge(m)
+    m.api.runs = [check_run("lint", conclusion="failure")]
+    with pytest.raises(Refused, match="lint"):
+        merge(m)
+    with pytest.raises(Refused, match="merge of this pull request"):
+        edit(m, base="other")
+
+
+def test_the_off_switch_is_read_last(m, monkeypatch):
+    """After every question to GitHub, each of which can take half a minute."""
+    reads = {"branch": 0}
+    real = m.api.branch
+
+    def branch(repo, name):
+        reads["branch"] += 1
+        (m.cfg / "disabled").touch()
+        return real(repo, name)
+
+    m.api.branch = branch
+    refused(m, "switched off")
+    assert reads["branch"] == 1
 
 
 def test_merged_without_a_readable_pull_request_claims_no_other_commit(m):
@@ -632,6 +736,9 @@ def test_a_second_call_at_the_same_time_is_told_at_once(m):
         assert held
         out = merge(m)
     assert "in progress" in out and "Call again" in out and m.api.sent == []
+    write_rules(m, options="no_ci = true\n")
+    with m.gate.git.try_lock(lock_key("me/app", 7)):
+        assert merge(m).splitlines()[1] == "Warning: no CI on this repo."
 
 
 # --- deleting the branch --------------------------------------------------------------------------

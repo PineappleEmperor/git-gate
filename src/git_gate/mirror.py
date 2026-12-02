@@ -28,6 +28,7 @@ SYMLINK = "120000"
 LINK_MODES = (SYMLINK, "160000")  # symlink, gitlink
 FILE_MODES = ("100644", "100755")
 MAX_HOPS = 40  # symlinks followed from one link, as many as Linux follows
+MAX_WALKS = 10_000  # paths followed in all, which links that differ only in case can multiply
 WORKFLOWS = ".github/workflows/"
 # A workflow step or job that uses an action or reusable workflow at a ref: fullmatch only. Nothing
 # that means anything to a shell or to YAML fits in the ref or the comment.
@@ -389,13 +390,16 @@ class Mirror:
         """Every path that a protected symlink in `tip` leads through or to, existing or not.
 
         Links are followed to the end, one path component at a time, so linked folders on the way
-        count. A target outside the repository is no path in it, and a loop is refused.
+        count, and in any case: where names differ only in case, through each of them. A target
+        outside the repository is no path in it, and a loop is refused.
         """
-        links = {}
+        links: dict[str, str] = {}
+        named: dict[str, list[str]] = {}  # case-folded path -> the links of that name
         for entry in self._git(repo, rules, ["ls-tree", "-r", "-z", "--full-tree", tip]).stdout.split("\0"):
             meta, _, path = entry.partition("\t")
             if meta[:6] == SYMLINK:
                 links[path] = meta.split(" ")[2]
+                named.setdefault(path.casefold(), []).append(path)
         contents: dict[str, str] = {}
 
         def target(path: str) -> str:
@@ -404,33 +408,37 @@ class Mirror:
             return contents[path]
 
         found: set[str] = set()
-        for start in links:
-            if not (protected(start, patterns) or reaches(start, patterns)):
-                continue
-            at, todo, hops = start.split("/")[:-1], target(start).split("/"), 1
-            if target(start).startswith("/"):
-                continue
+        # Walks not finished yet: the link each began at, where it is, what is left of the path, its hops.
+        walks = [
+            (start, start.split("/")[:-1], target(start).split("/"), 1)
+            for start in links
+            if (protected(start, patterns) or reaches(start, patterns)) and not target(start).startswith("/")
+        ]
+        steps = 0
+        while walks:
+            start, at, todo, hops = walks.pop()
+            steps += 1
+            if hops > MAX_HOPS or steps > MAX_WALKS:
+                raise Refused(f"{start} is a symlink loop on the default branch, or leads through too many links.")
             while todo:
-                part = todo.pop(0)
+                part, todo = todo[0], todo[1:]
                 if part in ("", "."):
                     continue
                 if part == "..":
                     if not at:
                         break
-                    at.pop()
+                    at = at[:-1]
                     continue
-                at.append(part)
-                here = "/".join(at)
-                if here not in links:
+                here = "/".join([*at, part])
+                through = named.get(here.casefold())
+                if not through:
+                    at = [*at, part]
                     continue
-                hops += 1
-                if hops > MAX_HOPS:
-                    raise Refused(f"{start} is a symlink loop on the default branch.")
-                found.add(here)
-                if target(here).startswith("/"):
-                    break
-                at.pop()
-                todo = target(here).split("/") + todo
+                found.update(through)
+                for link in through:
+                    if not target(link).startswith("/"):
+                        walks.append((start, link.split("/")[:-1], target(link).split("/") + todo, hops + 1))
+                break
             else:
                 found.add("/".join(at))
         return found

@@ -40,10 +40,6 @@ class Declined(FromGitHub):
     """GitHub's definite no after the request was sent: the only refusal there is from then on."""
 
 
-class AlreadyMerged(Exception):
-    """The pull request merged at the commit asked for before this call sent anything."""
-
-
 @dataclass(frozen=True)
 class Record:
     """A merge the gate asked GitHub for and has not seen end."""
@@ -128,7 +124,7 @@ class Context:
     sleep: Callable[[float], None]
     monotonic: Callable[[], float]
     recheck: Callable[[], Rules]  # the session's rules as they are now; refuses when the call now would be
-    delete: Callable[[str], str]  # delete a merged pull request's branch, under prune's checks
+    delete: Callable[[str], str]  # delete a merged pull request's branch, as prune would if called now
     note: Callable[..., None]  # fields for the audit line
 
 
@@ -152,9 +148,9 @@ def merge(
     if not ctx.api.is_private(repo):
         raise Refused(f"The gate merges only in private repositories, and GitHub does not say {repo} is private. {OFF}")
     with ctx.git.try_lock(lock_key(repo, n)) as held:
-        if not held:
-            return f"A merge of pull request #{n} of {repo} is in progress in another call. Call again to check."
         job = _Job(ctx, repo, repo_rules, n, sha, bool(delete_branch))
+        if not held:
+            return job._say(f"A merge of {job.what} is in progress in another call. Call again to check.")
         return job.run(title, body, bool(deploys))
 
 
@@ -225,11 +221,14 @@ class _Job:
             reply = self._after_sending(lambda: self._follow(record.uuid, resumed=True))
             if reply is not None:
                 return reply
-        ctx.merges.drop(repo, n)
+        # A record without an id stays until the next request replaces it: GitHub may still be merging.
         try:
             self._check(ctx.api.pull(repo, n) or {} if record else pull, deploys)
-        except AlreadyMerged:
-            return self._merged(ours=False)
+        except Refused:
+            # Whatever the checks found, the merge may have landed meanwhile, from this gate or anyone.
+            if self._is_merged(self._pull()):
+                return self._merged(ours=False)
+            raise
         ctx.merges.put(repo, n, self.sha)
         return self._after_sending(lambda: self._send(title, body))
 
@@ -266,9 +265,6 @@ class _Job:
         )  # fmt: skip
         tip = self._require_unprotected(pull, default)
 
-        rules = ctx.recheck()
-        if not rules.may_merge(repo) or rules.repo(repo) != self.rules:
-            raise Refused(f"Not merged: the rules for {repo} changed during the checks. {OFF}")
         if not ctx.api.is_private(repo):
             raise Refused(f"Not merged: GitHub no longer says {repo} is private.")
         if ctx.api.default_branch(repo) != default:
@@ -277,10 +273,12 @@ class _Job:
         now = ctx.api.branch(repo, default)
         if now is None or now["sha"] != tip:
             raise Refused(f"Not merged: {default} has moved since the gate checked the merge. Call again.")
+        # Last, after every question to GitHub, so that the user's switches hold up to the request itself.
+        rules = ctx.recheck()
+        if not rules.may_merge(repo) or rules.repo(repo) != self.rules:
+            raise Refused(f"Not merged: the rules for {repo} changed during the checks. {OFF}")
 
     def _require_ready(self, pull: dict, default: str) -> None:
-        if self._is_merged(pull):  # by someone else, while the gate was checking
-            raise AlreadyMerged
         head = _in(pull, "head", "sha")
         source, base = _in(pull, "head", "repo", "full_name"), _in(pull, "base", "ref")
         if pull.get("state") != "open":
@@ -320,6 +318,8 @@ class _Job:
         try:
             return act()
         except Declined:
+            if self._is_merged(self._pull()):  # someone else's merge was first
+                return self._merged(ours=False)
             self._drop()
             raise
         except Exception:  # GitHub may be merging, so nothing unplanned may read as a refusal or an error
@@ -369,6 +369,7 @@ class _Job:
                     f"GitHub is still merging {self.what}. Call again with the same arguments to check: {self.url}"
                 )
             ctx.sleep(wait)
+            ctx.recheck()  # the user switched the gate off: the polling ends, and the reply says what is known
             answer = ctx.api.merge_request(self.repo, self.number, uuid)
             state = _state(answer) if answer.status == 200 else None
             if state == "merged":
@@ -388,9 +389,10 @@ class _Job:
 
     def _pull(self) -> dict:
         """The pull request now, or {} when it cannot be read."""
+        pull = None
         with suppress(Refused, OSError, http.client.HTTPException, ValueError):
-            return self.ctx.api.pull(self.repo, self.number) or {}
-        return {}
+            pull = self.ctx.api.pull(self.repo, self.number)
+        return pull if isinstance(pull, dict) else {}
 
     def _drop(self) -> None:
         with suppress(OSError):  # a record left behind is looked up again; what GitHub did is what matters
@@ -428,6 +430,8 @@ class _Job:
         if not isinstance(source, str) or source.lower() != self.repo.lower() or not isinstance(branch, str):
             return "The branch is left: GitHub does not name it as one of this repo's."
         try:
+            if self.ctx.api.branch(self.repo, branch) is None:
+                return f"{ci.field(branch)} is already gone from {self.repo}."
             return self.ctx.delete(branch)
         except Exception as e:  # the merge stands, whatever happens to the branch
             return f"The branch is left: {e}"
