@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from git_gate import Refused
-from git_gate.config import Rules
+from git_gate.config import NO_CI, Rules
 from git_gate.github import FromGitHub, GitHub, GitHubError, RateLimited
 from git_gate.gitops import Git
 
@@ -31,6 +31,8 @@ FIRST_INTERVAL = 15.0  # seconds between polls while waiting, doubling up to MAX
 MAX_INTERVAL = 60.0
 FIRST_BACKOFF = 60.0  # seconds to back off from a rate limit that names no wait, doubling up to MAX_BACKOFF
 MAX_BACKOFF = 300.0
+SETTLE = 180.0  # seconds after which CI that was going to start on a commit should have
+SETTLE_POLL = 30.0
 # Claude Code aborts a stdio tool call that sends nothing for 30 minutes; a wait stays well inside that.
 MAX_WAIT_MINUTES = 20
 LOG_LINES = 80  # lines of a failed job's log shown, from its end
@@ -61,6 +63,7 @@ class Check:
     failing: bool
     quiet: bool  # neutral or skipped
     line: str
+    since: float | None = None  # when it was created or started, by GitHub's time; None when not said
 
 
 # --- checks --------------------------------------------------------------------------------------
@@ -81,27 +84,76 @@ def checks(ctx: Context, repo: str, ref: object, wait: object = False, timeout_m
     def poll() -> list[Check]:
         if not resolved:
             resolved.append(_resolve(ctx, repo, ref))
-        sha = resolved[0][1]
-        runs = needs(repo, "Checks", lambda: _unless_refused(lambda: ctx.api.check_runs(repo, sha)))
-        statuses = needs(repo, "Commit statuses", lambda: _unless_refused(lambda: ctx.api.statuses(repo, sha)))
-        refused.clear()
-        found = []
-        if runs is None:
-            actions = needs(repo, "Actions", lambda: ctx.api.commit_runs(repo, sha))
-            found += [_actions_run(r) for r in _latest_per_workflow(actions)]
-            refused.append(REFUSED_CHECKS)
-        else:
-            found += [_check_run(r) for r in runs if isinstance(r, dict)]
-        if statuses is None:
-            refused.append(REFUSED_STATUSES)
-        else:
-            found += [_status(s) for s in statuses if isinstance(s, dict)]
+        found, no_runs, no_statuses = _read_checks(ctx, repo, resolved[0][1])
+        refused[:] = [REFUSED_CHECKS] * no_runs + [REFUSED_STATUSES] * no_statuses
         return found
 
     found, note = _poll(ctx, poll, lambda found: any(c.running for c in found), wait, minutes, capped)
     where, sha = resolved[0]
     head = [f"Checks of {repo} {where} at {field(sha)}:"]
     return fit(head + [c.line for c in found] + refused, [_verdict(found), *note], ctx.max_output)
+
+
+def _read_checks(ctx: Context, repo: str, sha: str, *, by_event: bool = False) -> tuple[list[Check], bool, bool]:
+    """The checks of `sha`, and whether GitHub refused the token its check runs and its statuses.
+
+    Refused check runs give way to the commit's Actions runs, the newest of each workflow, or with
+    `by_event` of each workflow and event.
+    """
+    runs = needs(repo, "Checks", lambda: _unless_refused(lambda: ctx.api.check_runs(repo, sha)))
+    statuses = needs(repo, "Commit statuses", lambda: _unless_refused(lambda: ctx.api.statuses(repo, sha)))
+    if runs is None:
+        actions = needs(repo, "Actions", lambda: ctx.api.commit_runs(repo, sha))
+        found = [_actions_run(r) for r in _latest_per_workflow(actions, by_event=by_event)]
+    else:
+        found = [_check_run(r) for r in runs if isinstance(r, dict)]
+    found += [_status(s) for s in statuses or [] if isinstance(s, dict)]
+    return found, runs is None, statuses is None
+
+
+def require_checks(ctx: Context, repo: str, sha: str, no_ci: bool, *, seen: float, opened: float) -> list[str]:
+    """Refuse unless the checks of `sha` allow a merge; else the notes the reply must carry.
+
+    CI can take minutes to start, so the checks count only once the commit has settled: SETTLE
+    seconds after `seen`, when the gate first had this merge, or at once when both the pull request
+    (`opened`) and the oldest check are older than that by GitHub's times. Until then the checks are
+    read every SETTLE_POLL seconds, and the last read decides. A failing or running check in any read
+    refuses. With `no_ci` there need not be a check, or one that succeeded.
+    """
+    while True:
+        found, no_runs, no_statuses = _read_checks(ctx, repo, sha, by_event=True)
+        if no_statuses:
+            raise Refused(
+                "Not merged: GitHub refuses this commit's commit statuses to the gate's token, so the gate cannot "
+                'tell that every check passed. The user can give the token the "Commit statuses" permission (read).'
+            )
+        if failing := [c.name for c in found if c.failing]:
+            raise FromGitHub(f"Not merged: {len(failing)} failing: {listing(failing)}.")
+        if running := [c.name for c in found if c.running]:
+            raise FromGitHub(
+                f"Not merged: {len(running)} still running: {listing(running)}. Wait for them with checks and "
+                "wait=true, then call again."
+            )
+        now = ctx.clock()
+        times = [c.since for c in found]
+        oldest = min((t for t in times if t is not None), default=None)
+        left = seen + SETTLE - now
+        if left <= 0 or (oldest is not None and max(oldest, opened) + SETTLE <= now):
+            break
+        ctx.sleep(min(SETTLE_POLL, left))
+        ctx.recheck()
+    if not no_ci:
+        if not found:
+            raise Refused(f"Not merged: no check has run on {sha[:12]}. Only the user can decide to merge without one.")
+        if all(c.quiet for c in found):
+            raise Refused(f"Not merged: {len(found)} checks were skipped or neutral, and none of them succeeded.")
+    notes = [f"Warning: {NO_CI}" + ("." if found else "; no checks visible to the gate.")] if no_ci else []
+    if no_runs:
+        notes.append(
+            "GitHub hides this repo's check runs from the gate's token, so the gate went by its Actions runs. It "
+            "cannot see checks from other apps."
+        )
+    return notes
 
 
 # A private repo hides check runs from the gate's fine-grained token, which cannot hold a "Checks"
@@ -128,11 +180,11 @@ def _unless_refused(read: Callable):
         raise
 
 
-def _latest_per_workflow(runs: list[dict]) -> list[dict]:
-    """The newest run of each workflow; GitHub lists a commit's runs newest first."""
+def _latest_per_workflow(runs: list[dict], *, by_event: bool = False) -> list[dict]:
+    """The newest run of each workflow, or of each workflow and event; GitHub lists a commit's runs newest first."""
     seen, latest = set(), []
     for run in runs:
-        key = run.get("workflow_id") or run.get("name")
+        key = (run.get("workflow_id") or run.get("name"), run.get("event") if by_event else None)
         if key not in seen:
             seen.add(key)
             latest.append(run)
@@ -152,6 +204,7 @@ def _actions_run(run: dict) -> Check:
         not running and conclusion not in PASSING,
         not running and conclusion in QUIET,
         f"- {name} (Actions run): {', '.join(parts)}",
+        when(run.get("created_at")),
     )
 
 
@@ -208,6 +261,7 @@ def _check_run(run: dict) -> Check:
         not running and conclusion not in PASSING,
         not running and conclusion in QUIET,
         f"- {name}: {', '.join(parts)}",
+        when(run.get("started_at")),
     )
 
 
@@ -221,7 +275,7 @@ def _status(status: dict) -> Check:
     name = field(status.get("context"))
     return Check(
         name, state == "pending", state not in ("pending", "success"), False,
-        f"- {name} (commit status): {', '.join(parts)}",
+        f"- {name} (commit status): {', '.join(parts)}", when(status.get("created_at")),
     )  # fmt: skip
 
 
@@ -496,6 +550,14 @@ def listing(items: list[str]) -> str:
     """Names joined by commas, at most MAX_NAMES of them and a count of the rest."""
     more = f" and {len(items) - MAX_NAMES} more" if len(items) > MAX_NAMES else ""
     return ", ".join(items[:MAX_NAMES]) + more
+
+
+def when(value: object) -> float | None:
+    """A time GitHub sent ("2026-12-02T10:00:00Z") as a Unix time; None when it is none."""
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except TypeError, ValueError:
+        return None
 
 
 def _duration(start: object, end: object) -> str | None:
