@@ -3,7 +3,7 @@
 import pytest
 
 from git_gate import Refused
-from git_gate.config import DEFAULT_HANDOVER_PATHS, RepoRules, check_rules, load_rules
+from git_gate.config import DEFAULT_HANDOVER_PATHS, RepoRules, check_rules, load_rules, merge_on
 
 
 @pytest.fixture
@@ -268,6 +268,88 @@ repo = "me/file"
         rules.scoped(str(cfg.parent / "gone"))
     with pytest.raises(Refused, match="not a git-gate session"):
         rules.scoped(str(cfg.parent / "gone/sub"))
+
+
+MERGE = """
+[groups]
+g = ["me/grouped"]
+[sessions."{tmp}/a"]
+repo = "Me/App"
+read = ["up/core"]
+write = ["@g", "me/lib"]
+merge = ["me/APP", "me/grouped", "up/core", "me/gone"]
+[sessions."{tmp}/b"]
+write = ["me/app"]
+[repos."me/app"]
+no_ci = true
+"""
+
+
+def test_may_merge_needs_an_entry_and_write(cfg):
+    rules = load_rules(write(cfg, MERGE))
+    a = rules.scoped(str(cfg.parent / "a"))
+    asked = ("me/app", "ME/App", "me/grouped", "me/lib", "up/core", "me/gone", "nobody/x")
+    assert [a.may_merge(r) for r in asked] == [True, True, True, False, False, False, False]
+    assert not rules.scoped(str(cfg.parent / "b")).may_merge("me/app")  # another session's entry
+    assert not rules.may_merge("me/app")  # not scoped
+
+
+def test_v1_rules_never_merge(cfg):
+    rules = load_rules(write(cfg, 'workspaces = ["{tmp}/a"]\n[repos]\n"me/app" = "write"\n'))
+    assert not rules.scoped(str(cfg.parent / "a")).may_merge("me/app")
+    write(cfg, 'workspaces = []\n[repos]\n"me/app" = { access = "write", no_ci = true }\n')
+    with pytest.raises(Refused, match="no_ci"):
+        load_rules(cfg)
+
+
+def test_a_merge_entry_that_cannot_be_written_is_a_warning(cfg):
+    write(cfg, MERGE)
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert checked.problems == []
+    off = [w.text for w in checked.warnings if "merging stays off" in w.text]
+    assert len(off) == 2 and any("up/core" in t for t in off) and any("me/gone" in t for t in off)
+
+
+def test_no_ci_is_kept_and_warned_about(cfg):
+    rules = load_rules(write(cfg, MERGE)).scoped(str(cfg.parent / "a"))
+    assert rules.repo("me/app").no_ci is True and rules.repo("me/lib").no_ci is False
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    [warning] = [w.text for w in checked.warnings if "no CI on this repo" in w.text]
+    assert "me/app" in warning
+
+
+@pytest.mark.parametrize(
+    ("toml", "words"),
+    [
+        ('[groups]\ng = []\n[sessions."{tmp}/a"]\nmerge = ["@g"]\n', ["merge", "@g", "owner/name"]),
+        ('[sessions."{tmp}/a"]\nmerge = "me/app"\n', ["merge", "list"]),
+        ('[sessions."{tmp}/a"]\nmerge = ["app"]\n', ["merge", "'app'"]),
+        ('[sessions."{tmp}/a"]\n[repos."me/app"]\nno_ci = "yes"\n', ['[repos."me/app"]', "no_ci"]),
+    ],
+)
+def test_bad_merge_settings_are_problems(cfg, toml, words):
+    write(cfg, toml)
+    with pytest.raises(Refused) as e:
+        load_rules(cfg)
+    for word in words:
+        assert word in str(e.value)
+
+
+def test_merge_on_is_for_the_session_of_the_folder(cfg):
+    write(cfg, MERGE)
+    a, b = str(cfg.parent / "a"), str(cfg.parent / "b")
+    assert merge_on(cfg, a) is True
+    assert merge_on(cfg, f"{a}/inner") is True
+    assert merge_on(cfg, b) is False
+    assert merge_on(cfg, str(cfg.parent)) is False
+    assert merge_on(cfg, None) is False
+    (cfg / "disabled").touch()
+    assert merge_on(cfg, a) is False
+    (cfg / "disabled").unlink()
+    write(cfg, MERGE + "broken")
+    assert merge_on(cfg, a) is False
+    (cfg / "rules.toml").unlink()
+    assert merge_on(cfg, a) is False
 
 
 def test_a_missing_folders_session_is_still_checked(cfg):
