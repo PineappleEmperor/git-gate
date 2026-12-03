@@ -97,7 +97,8 @@ Creating a repo and its settings needs administration rights the gate's token do
   (0600) from before sign-in until it has audited. A second run is refused before sign-in with
   `Setup <id> is already running.` Closing a setup removes its lock file.
 - Order, in one run: when the setup holds a first push, `gitgatesetup` applies, behind one `Apply?`:
-  create the repo, description and Issues, topics, dependency graph, push `main`, ruleset. The ruleset
+  create the repo, description and Issues, topics, dependency graph, Actions policy, push `main`,
+  ruleset. The policy does not wait for `main`: it names workflow files, which need not exist. The ruleset
   goes on after the push lands, so its required checks never refuse it. With `main` already on GitHub
   and no handover, the ruleset applies in that run. Without a first push (or once its handover is
   gone) and with no `main` on GitHub, the ruleset is deferred, the setup stays open, and the user
@@ -129,10 +130,33 @@ Creating a repo and its settings needs administration rights the gate's token do
   underscores, not starting with `GITHUB_`; shown upper-cased). `gitgatesetup` prints each with its
   settings link (`https://github.com/<repo>/settings/secrets/actions/new`) at the end of every run.
   The app has no `secrets` permission and cannot read them, so a reminder never keeps a setup open.
+- Actions policies: `repo_setup(..., policy_file=<path>)` adds one to a full setup, and
+  `actions_policy(repo, policy_file)` records a policy-only setup. `check_policy` accepts only keys
+  `name`, `enforcement`, `conditions`, `rules`; a one-line name of at most 100 characters;
+  enforcement `active`; `conditions` holding only `workflow_path`, whose `include` lists 1-20 unique
+  `.github/workflows/<file>.yml|.yaml` paths (`<file>` of letters, digits, `.`, `_`, `-`, no `..`) and
+  whose `exclude` is `[]`; and exactly one `restrict_action_events` rule whose parameters hold only
+  `allowed_events`, 1-20 unique names of lowercase letters and `_`. A record is full (description,
+  topics and ruleset; policy, handover and secrets optional) or policy-only (the policy and nothing
+  else); the recheck refuses any other shape.
+- Finding a policy: `GET /repos/{repo}/actions/policies?has_parents=false`, all pages, entries whose
+  `name` equals the request's; `source_type` is not checked (its value is not documented). In a
+  repository created in the same run the list is not read. None: POST. More than one: no apply, the
+  line names the ids, the setup stays open. One: read in full; it matches when name and enforcement
+  are equal, it has one rule, `restrict_action_events`, whose events equal the request's as a set,
+  `include` equals the request's as a set, and `exclude` is empty or absent. Otherwise a PUT of the
+  full body, with a `removes:` line for other rules, events, files and exclusions it drops. A copy
+  whose shape cannot be read is replaced whole. A 403 or 404 on either read leaves the item
+  unapplied (`unreadable by the setup app (<status>); the app may lack a permission`), the other
+  items go ahead and the setup stays open; a POST without the list could make a second policy of the
+  same name. Nothing deletes a policy.
+- A policy-only setup surveys only the repository and the policy. An absent repository is not
+  created: its line says so, nothing is applied and the setup stays open. The listing shows
+  `<id>  <repo>  Actions policy "<name>"`.
 - No suspension: suspending an installation needs the app's JWT (private key), which is never kept;
   revocation is the control.
 - A run: login, owner check, plan (`current → wanted`), `Apply? [y/N]`, apply (repository,
-  description, Issues, topics, dependency graph, push `main`, ruleset), verify by reading back. The
+  description, Issues, topics, dependency graph, Actions policy, push `main`, ruleset), verify by reading back. The
   setup closes only when all of it verified. Exit 0 closed, 1 open, interrupted or refused, 2 usage.
   Each run writes one `audit.log` line (id, repo, outcome, revoked) and never the token. Outcomes:
   `closed`, `open`, `declined`, `interrupted` (stopped after applying had started: the run prints

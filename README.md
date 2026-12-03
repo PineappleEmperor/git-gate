@@ -77,12 +77,15 @@ escapes and control characters.
   pretty-printed. No other host, no `..`, no GraphQL, no jq.
 - `triage`, `label`, `workflow_run`: labels, assignees and reviewers; label definitions; rerun or
   cancel a run off the default and protected branches.
-- `repo_setup(repo, description, topics, ruleset_file, bundle?, secrets?)`: records how a repository
-  should be set up (a description, topics, a branch ruleset read from a `*.json` file in the
-  workspace; optionally the first `main` as a bundle, kept as a push handover, and the names of
-  Actions secrets it needs) and answers with `gitgatesetup <id>` for the user. It never calls GitHub.
-  Claude Code asks you before every `repo_setup` call, in every permission mode.
+- `repo_setup(repo, description, topics, ruleset_file, bundle?, secrets?, policy_file?)`: records how
+  a repository should be set up (a description, topics, a branch ruleset read from a `*.json` file in
+  the workspace; optionally the first `main` as a bundle, kept as a push handover, the names of
+  Actions secrets it needs, and an Actions policy) and answers with `gitgatesetup <id>` for the user.
+  It never calls GitHub. Claude Code asks you before every `repo_setup` call, in every permission mode.
   See [Repo setup](#repo-setup).
+- `actions_policy(repo, policy_file)`: records an Actions policy alone for a repository that exists,
+  applied the same way with `gitgatesetup <id>`. It never calls GitHub, and Claude Code asks you
+  before every call. See [Actions policies](#actions-policies).
 - `pr_merge(repo, number, sha, title, body_file?, deploys?, delete_branch?)`: squash-merges a pull
   request. Listed only in sessions that may merge. See [Merging](#merging).
 
@@ -333,8 +336,8 @@ gitgatesetup <id>      # an id from the repo_setup reply; with no id, lists open
 3. It shows one `current → wanted` line per item, then the kept first push of `main`, if the
    request has one, as `gitgatepush` would show it, and asks `Apply? [y/N]` once.
 4. It applies, in order: the repository (created public if absent), description, Issues, topics,
-   dependency graph, the first push of `main` over your own SSH key, and the ruleset. Then it reads
-   every item back.
+   dependency graph, the Actions policy if the request has one, the first push of `main` over your
+   own SSH key, and the ruleset. Then it reads every item back.
 5. It reminds you of each Actions secret the request named, with its link,
    `https://github.com/<repo>/settings/secrets/actions/new`; it cannot read secrets, so you add them
    yourself and they never keep a setup open.
@@ -372,6 +375,42 @@ for a new repo_setup`. A live ruleset of the requested name that GitHub answers 
 shape; it is replaced whole.`, and is replaced on `Apply`. GitHub records the changes as
 made by you; the app's name shows only in your security log. Local clone settings such as
 `core.hooksPath` are left alone.
+
+### Actions policies
+
+GitHub blocks `pull_request_target` by default in public repositories that have no Actions event
+policy allowing it. An agent asks for a policy with `policy_file` on `repo_setup`, or alone with
+`actions_policy`, and you apply it with the same `gitgatesetup <id>`. The gate accepts only a policy
+that names its workflow files: enforcement `active`, `conditions.workflow_path.include` listing 1 to
+20 files under `.github/workflows/` (`.yml` or `.yaml`, no wildcards, no `~ALL`), an empty
+`exclude`, and one `restrict_action_events` rule with 1 to 20 events. For example:
+
+```json
+{"name": "Allow pull_request_target for PR checks", "enforcement": "active",
+ "conditions": {"workflow_path": {"include": [".github/workflows/pr-checks.yml"], "exclude": []}},
+ "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}]}
+```
+
+`gitgatesetup` looks for the repository's own policy of that name (never one from a higher level)
+and shows it as one `Actions policy:` line:
+
+- `absent → "<name>"; allows <events> for <files>`: it is created.
+- `already set`: GitHub's copy has the same events and files, in any order, and no exclusions.
+- `"<name>" (id <n>) differs → replace it.`: the line shows the events and files before and after,
+  a changed enforcement, and a `removes:` line naming anything the replacement drops, such as another
+  rule, an event, a file or an exclusion. A copy in a shape it cannot read is replaced whole.
+- `<n> policies named "<name>" (ids ...); remove the extras on GitHub`: nothing is sent for it.
+- `unreadable by the setup app (<status>); the app may lack a permission`: GitHub refused the read
+  with 403 or 404. Nothing is sent for it, so a second policy of the same name is never made.
+
+In the last two cases the other items still apply and the setup stays open. `gitgatesetup` never
+deletes a policy.
+
+A setup from `actions_policy` holds the policy and nothing else. It shows only the `repository` and
+`Actions policy` lines and never creates a repository: if the repository is absent, the run says
+`absent (or not visible to the setup app); this setup sets only an Actions policy and does not create
+a repository` and the setup stays open. The listing shows it as `<id>  <repo>  Actions policy
+"<name>"`.
 
 ## Audit log
 
