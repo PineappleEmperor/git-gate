@@ -161,6 +161,7 @@ POLICY_REFUSALS = [
     (lambda d: d.update(enforcement="evaluate"), "'active'"),
     (lambda d: d.update(name="two\nlines"), "name"),
     (lambda d: d.update(name="x" * 101), "name"),
+    (lambda d: d.update(name=" padded "), "spaces"),
     (lambda d: d["conditions"].update(repository_name={"include": ["x"]}), "workflow_path"),
     (lambda d: d.update(conditions={}), "workflow_path"),
     (lambda d: d.update(conditions=5), "workflow_path"),

@@ -172,7 +172,9 @@ def check_policy(data: bytes, path: str) -> dict:
     extra = sorted(policy.keys() - POLICY_KEYS)
     if extra:
         raise Refused(f"Policy has keys the gate does not set: {', '.join(map(_show, extra))}.")
-    _line(policy.get("name"), "policy name", MAX_POLICY_NAME)
+    name = _line(policy.get("name"), "policy name", MAX_POLICY_NAME)
+    if name != name.strip():  # GitHub may trim it, and a trimmed name would never be found again
+        raise Refused("Policy name must not start or end with spaces.")
     if policy.get("enforcement") != "active":
         raise Refused(f"Policy enforcement must be 'active', not {_show(policy.get('enforcement'))}.")
     conditions = policy.get("conditions")

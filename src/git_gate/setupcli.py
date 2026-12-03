@@ -406,7 +406,7 @@ def _survey(
     repo, out = s.repo, Survey()
     live = gh.repo(repo)
     if s.policy_only:
-        return _survey_policy_only(gh, s, live, out)
+        return _survey_policy_only(gh, s, live, out, accepted)
     if live is None:
         name = repo.split("/")[1]
         create = functools.partial(gh.create_user_repo, name, s.description)
@@ -427,8 +427,6 @@ def _survey(
     out.items.append(_item("topics", set(topics) == set(s.topics), _names(topics), _names(s.topics),
                            lambda: gh.set_topics(repo, s.topics)))  # fmt: skip
     out.items.append(_graph(gh, repo, graph, accepted))
-    if policy := _policy(gh, s, live):
-        out.items.append(policy)
     first = _first_push(gh, s, live, kept, say, out)
     if first:
         out.items.append(first)
@@ -436,17 +434,22 @@ def _survey(
     lapsed = first is None and s.handover is not None and clock() - s.created > EXPIRES - LAPSE
     pushed = first is None and s.handover is not None and not lapsed and kept.pushed(s.handover)
     out.items.append(_ruleset(gh, s, live, out, pending=bool(first and first.apply), pushed=pushed, lapsed=lapsed))
+    # Last: applying stops at the first refusal, and a refused policy must not hold back main or its ruleset.
+    if policy := _policy(gh, s, live, accepted):
+        out.items.append(policy)
     return out
 
 
-def _survey_policy_only(gh: GitHub, s: SetupRequest, live: dict | None, out: Survey) -> Survey:
+def _survey_policy_only(
+    gh: GitHub, s: SetupRequest, live: dict | None, out: Survey, accepted: frozenset[str]
+) -> Survey:
     """A setup of an Actions policy alone: the repository must exist, and is never created."""
     if live is None:
         out.items.append(Item("repository", "absent (or not visible to the setup app); this setup sets only an "
                                             "Actions policy and does not create a repository"))  # fmt: skip
         return out
     out.items.append(Item("repository", SET))
-    out.items.append(_policy(gh, s, live))
+    out.items.append(_policy(gh, s, live, accepted))
     return out
 
 
@@ -459,10 +462,11 @@ def _graph(gh: GitHub, repo: str, on: bool | None, accepted: frozenset[str]) -> 
     return Item("dependency graph", f"{current} → enabled", lambda: gh.enable_dependency_graph(repo))
 
 
-def _policy(gh: GitHub, s: SetupRequest, live: dict | None) -> Item | None:
-    """The Actions policy, found among the repository's own by name; None when the request has none. A
-    read the app is refused leaves the item unapplied: a POST without the list could make a second
-    policy of the same name."""
+def _policy(gh: GitHub, s: SetupRequest, live: dict | None, accepted: frozenset[str] = frozenset()) -> Item | None:
+    """The Actions policy, found among the repository's own by name; None when the request has none.
+    Nothing is POSTed unless the list was read and holds no policy of that name, since a second one of
+    the same name could be made: not after a refused read, nor for a copy without a usable id, nor
+    again in a run that has just created it. `accepted` names the items GitHub took in this run."""
     want = s.policy
     if want is None:
         return None
@@ -473,6 +477,10 @@ def _policy(gh: GitHub, s: SetupRequest, live: dict | None) -> Item | None:
     try:
         found = [p.get("id") for p in gh.policies(s.repo) if p.get("name") == name]
         ids = [i for i in found if isinstance(i, int) and not isinstance(i, bool)]
+        if found and not ids:
+            return Item(POLICY, f"{_quote(name)} has no usable id on GitHub; check it there")
+        if not ids and POLICY in accepted:
+            return Item(POLICY, f"created; GitHub does not list it yet. Re-run in a moment: gitgatesetup {s.id}")
         if not ids:
             return create
         if len(ids) > 1:
@@ -510,15 +518,38 @@ def _policy_readable(policy: object) -> bool:
         return False
     for rule in rules:
         params = rule.get("parameters", {})
-        events = params.get("allowed_events", []) if isinstance(params, dict) else None
-        if not isinstance(events, list) or not all(isinstance(e, str) for e in events):
+        if not isinstance(params, dict) or not _texts(params.get("allowed_events")):
             return False
     conditions = policy.get("conditions")
     paths = conditions.get("workflow_path") if isinstance(conditions, dict) else None
     if not isinstance(paths, dict):
         return False
-    return all(isinstance(v := paths.get(k, []), list) and all(isinstance(p, str) for p in v)
-               for k in ("include", "exclude"))  # fmt: skip
+    return all(_texts(paths.get(k)) for k in ("include", "exclude"))
+
+
+def _texts(value: object) -> bool:
+    """A list of text, or absent: GitHub may answer null for an empty list."""
+    return value is None or (isinstance(value, list) and all(isinstance(v, str) for v in value))
+
+
+def _extras(policy: dict) -> list[str]:
+    """The parts of a readable policy the gate never sets, named for the removes line: other conditions,
+    other workflow_path keys, other keys and parameters of its restrict_action_events rules, and any
+    such rule past the first."""
+    conditions = policy["conditions"]
+    out = [f'condition "{_clean(str(k))}"' for k in conditions if k != "workflow_path"]
+    out += [
+        f'workflow_path key "{_clean(str(k))}"' for k in conditions["workflow_path"] if k not in ("include", "exclude")
+    ]
+    restrict = [r for r in _rule_list(policy) if r.get("type") == "restrict_action_events"]
+    for rule in restrict:
+        out += [f'rule key "{_clean(str(k))}"' for k in rule if k not in ("type", "parameters")]
+        out += [f'parameter "{_clean(str(k))}"' for k in rule.get("parameters") or {} if k != "allowed_events"]
+    if len(restrict) == 2:
+        out.append("a second restrict_action_events rule")
+    elif len(restrict) > 2:
+        out.append(f"{len(restrict) - 1} more restrict_action_events rules")
+    return out
 
 
 def _policy_events(policy: object) -> list[str]:
@@ -546,7 +577,9 @@ def _allows(policy: object) -> str:
 
 def _policy_matches(want: dict, have: dict) -> bool:
     """Whether GitHub's copy is the request, whatever order its lists are in and with an empty exclude
-    left out: same name and enforcement, one restrict_action_events rule, the same events and files."""
+    left out or null: same name and enforcement, one restrict_action_events rule, the same events and
+    files, and nothing the gate does not set. Keys GitHub adds at the top (id, source_type, ...) are
+    ignored."""
     rules = _rule_list(have)
     return (
         have.get("name") == want.get("name")
@@ -556,13 +589,16 @@ def _policy_matches(want: dict, have: dict) -> bool:
         and set(_policy_events(have)) == set(_policy_events(want))
         and set(_workflows(have, "include")) == set(_workflows(want, "include"))
         and not _workflows(have, "exclude")
+        and not _extras(have)
     )
 
 
 def _policy_removed(have: dict, want: dict) -> str:
-    """What replacing `have` with `want` drops: other rules, events, workflow files and exclusions."""
+    """What replacing `have` with `want` drops: other rules, the parts the gate never sets, events,
+    workflow files and exclusions."""
     events, files = _policy_events(want), _workflows(want, "include")
     gone = [_clean(str(r.get("type"))) for r in _rule_list(have) if r.get("type") != "restrict_action_events"]
+    gone += _extras(have)
     gone += [f'event "{_clean(e)}"' for e in _policy_events(have) if e not in events]
     gone += [f'workflow "{_clean(p)}"' for p in _workflows(have, "include") if p not in files]
     gone += [f'excluded "{_clean(p)}"' for p in _workflows(have, "exclude")]
