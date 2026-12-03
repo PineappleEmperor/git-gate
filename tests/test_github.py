@@ -620,6 +620,12 @@ def test_a_missing_log_is_githubs_answer():
 # --- the repository admin calls gitgatesetup makes -------------------------------------------------
 
 RULESET = {"name": "Protect main", "target": "branch", "enforcement": "active", "rules": [{"type": "deletion"}]}
+POLICY = {
+    "name": "Allow pull_request_target for PR checks",
+    "enforcement": "active",
+    "conditions": {"workflow_path": {"include": [".github/workflows/pr-checks.yml"], "exclude": []}},
+    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}],
+}
 
 
 def test_viewer_is_the_users_login():
@@ -662,6 +668,7 @@ ADMIN_CASES = [
         [("PATCH", "repos/me/app", {"security_and_analysis": {"dependency_graph": {"status": "enabled"}}})],
     ),
     (lambda g: g.update_ruleset("me/app", 42, RULESET), [("PUT", "repos/me/app/rulesets/42", RULESET)]),
+    (lambda g: g.update_policy("me/app", 42, POLICY), [("PUT", "repos/me/app/actions/policies/42", POLICY)]),
 ]
 
 
@@ -727,6 +734,28 @@ def test_create_ruleset_posts_and_returns_the_id():
     gh = make({("POST", "repos/me/app/rulesets"): {"id": 7}})
     assert gh.create_ruleset("me/app", RULESET) == 7
     assert gh._opener.calls == [("POST", "repos/me/app/rulesets", RULESET)]
+
+
+def test_policies_lists_the_repositorys_own_page_by_page():
+    base = "repos/me/app/actions/policies?has_parents=false&per_page=100"
+    first = [{"id": n, "name": f"p{n}"} for n in range(100)]
+    gh = make({
+        ("GET", f"{base}&page=1"): {"total_count": 101, "policies": first},
+        ("GET", f"{base}&page=2"): {"total_count": 101, "policies": [{"id": 100}, "not a policy"]},
+    })  # fmt: skip
+    assert [p["id"] for p in gh.policies("me/app")] == list(range(101))
+    assert len(gh._opener.calls) == 2
+
+
+def test_policy_reads_one_in_full():
+    gh = make({("GET", "repos/me/app/actions/policies/42"): {"id": 42, **POLICY}})
+    assert gh.policy("me/app", 42)["rules"] == POLICY["rules"]
+
+
+def test_create_policy_posts_and_returns_the_id():
+    gh = make({("POST", "repos/me/app/actions/policies"): {"id": 7}})
+    assert gh.create_policy("me/app", POLICY) == 7
+    assert gh._opener.calls == [("POST", "repos/me/app/actions/policies", POLICY)]
 
 
 def test_branch_rule_rulesets_keeps_the_required_checks():
