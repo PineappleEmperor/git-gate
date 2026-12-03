@@ -238,8 +238,9 @@ def test_call_tools_are_the_gates_tools():
     assert set(TOOLS) == {
         "clone", "fetch", "push", "prune", "pr_read", "pr_write", "issue_read", "issue_write", "triage",
         "workflow_run", "label", "checks", "run", "runs", "release", "file", "api_get", "repo_setup",
+        "actions_policy",
     }  # fmt: skip
-    assert len(TOOLS) == 18
+    assert len(TOOLS) == 19
 
 
 def test_call_run(env):

@@ -357,6 +357,67 @@ def test_repo_setup_checks_arguments(env):
         call(env, "repo_setup", **_request(env, description="two\nlines"))
 
 
+def _policy_file(env, policy=None):
+    path = env.ws / "policy.json"
+    path.write_text(json.dumps(POLICY if policy is None else policy))
+    return str(path)
+
+
+def test_repo_setup_records_a_policy(env):
+    env.gate.dispatch("repo_setup", _request(env, policy_file=_policy_file(env)))
+    s = Setups(env.gate.state).get(1)
+    assert s.policy == POLICY
+    assert not s.policy_only
+
+
+def test_actions_policy_records_and_answers(env):
+    def no_github(token):
+        raise AssertionError("actions_policy must not call GitHub")
+
+    env.gate.github = no_github
+    out = env.gate.dispatch("actions_policy", {"repo": "me/app", "policy_file": _policy_file(env)})
+    assert out == (
+        "Setup 1 recorded for me/app. Ask the user to run, in their own terminal:\n\ngitgatesetup 1\n\n"
+        "It signs them in to GitHub in the browser, shows what will change, and applies it. Do not retry."
+    )
+    s = Setups(env.gate.state).get(1)
+    assert s.policy_only
+    assert s.policy == POLICY
+
+
+def test_actions_policy_needs_write(env):
+    with pytest.raises(Refused, match="read-only"):
+        call(env, "actions_policy", repo="other/lib", policy_file=_policy_file(env))
+    with pytest.raises(Refused, match="allowlist"):
+        call(env, "actions_policy", repo="nobody/x", policy_file=_policy_file(env))
+    with pytest.raises(Refused, match="owner/name"):
+        call(env, "actions_policy", repo="nope", policy_file=_policy_file(env))
+
+
+def test_actions_policy_file_outside_workspace(env):
+    with pytest.raises(Refused):
+        call(env, "actions_policy", repo="me/app", policy_file="/etc/passwd.json")
+    assert not (env.gate.state / "setups").exists() or not list((env.gate.state / "setups").glob("*.json"))
+
+
+def test_actions_policy_file_must_be_json(env):
+    path = env.ws / "policy.txt"
+    path.write_text(json.dumps(POLICY))
+    with pytest.raises(Refused, match="Policy file"):
+        call(env, "actions_policy", repo="me/app", policy_file=str(path))
+
+
+def test_actions_policy_checks_the_file(env):
+    with pytest.raises(Refused, match="'active'"):
+        call(env, "actions_policy", repo="me/app", policy_file=_policy_file(env, POLICY | {"enforcement": "disabled"}))
+
+
+def test_repo_setup_checks_its_policy_file(env):
+    bad = _policy_file(env, POLICY | {"enforcement": "disabled"})
+    with pytest.raises(Refused, match="'active'"):
+        call(env, "repo_setup", **_request(env, policy_file=bad))
+
+
 def test_check_secrets():
     assert check_secrets(None) == ()
     assert check_secrets(["release_token"]) == ("RELEASE_TOKEN",)

@@ -22,7 +22,7 @@ from git_gate.config import state_dir
 HIDDEN = ("pr_merge",)
 TOOLS = (
     "clone", "fetch", "push", "prune", "pr_read", "pr_write", "issue_read", "issue_write", "triage",
-    "workflow_run", "label", "checks", "run", "runs", "release", "file", "api_get", "repo_setup",
+    "workflow_run", "label", "checks", "run", "runs", "release", "file", "api_get", "repo_setup", "actions_policy",
 )  # fmt: skip
 # Tools older releases registered. Their conversations call them through this release's relay until
 # they end, so the gate still answers each call: with a refusal naming what replaces it.
