@@ -226,7 +226,12 @@ def _list(setups: Setups, say) -> int:
     if not found:
         say("no open setups")
     for id, s in found:
-        say(f"{id}: (unreadable)" if s is None else f"{s.id}  {s.repo}  {s.description}")
+        if s is None:
+            say(f"{id}: (unreadable)")
+        elif s.policy_only:
+            say(f"{s.id}  {s.repo}  Actions policy {_quote(str(s.policy['name']))}")
+        else:
+            say(f"{s.id}  {s.repo}  {s.description}")
     return 0
 
 
@@ -400,6 +405,8 @@ def _survey(
     setups' clock, against which the setup's age is read."""
     repo, out = s.repo, Survey()
     live = gh.repo(repo)
+    if s.policy_only:
+        return _survey_policy_only(gh, s, live, out)
     if live is None:
         name = repo.split("/")[1]
         create = functools.partial(gh.create_user_repo, name, s.description)
@@ -429,6 +436,17 @@ def _survey(
     lapsed = first is None and s.handover is not None and clock() - s.created > EXPIRES - LAPSE
     pushed = first is None and s.handover is not None and not lapsed and kept.pushed(s.handover)
     out.items.append(_ruleset(gh, s, live, out, pending=bool(first and first.apply), pushed=pushed, lapsed=lapsed))
+    return out
+
+
+def _survey_policy_only(gh: GitHub, s: SetupRequest, live: dict | None, out: Survey) -> Survey:
+    """A setup of an Actions policy alone: the repository must exist, and is never created."""
+    if live is None:
+        out.items.append(Item("repository", "absent (or not visible to the setup app); this setup sets only an "
+                                            "Actions policy and does not create a repository"))  # fmt: skip
+        return out
+    out.items.append(Item("repository", SET))
+    out.items.append(_policy(gh, s, live))
     return out
 
 

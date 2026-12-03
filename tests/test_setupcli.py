@@ -587,6 +587,73 @@ def test_policy_text_from_github_is_cleaned(setups):
     assert "\x1b" not in out
 
 
+# --- a policy-only setup -----------------------------------------------------------------------------
+
+
+def policy_only(setups):
+    return setups.create(REPO, None, (), None, policy=POLICY)
+
+
+NOT_POLICY = {"topics", "dependency_graph_on", "rulesets", "ruleset", "branch", "branch_rule_rulesets"}
+
+
+def test_a_policy_only_setup_sets_just_the_policy(setups, dirs):
+    policy_only(setups)
+    gh = all_set(topics=(), graph=False, rulesets=[])
+    code, out = run(["1"], gh)
+    assert code == 0, out
+    items = [line.strip().split(":")[0] for line in out.split("Apply?")[0].splitlines() if line.startswith("  ")]
+    assert items == ["repository", "Actions policy"]
+    assert "  repository: already set" in out
+    assert f'  Actions policy: absent → "{POLICY_NAME}"; {ALLOWS}' in out
+    assert gh.writes() == [("create_policy", REPO, POLICY)]
+    assert not [c for c in gh.calls if c[0] in NOT_POLICY]
+    assert "Done. Setup 1 is closed." in out
+    assert audit_lines(dirs)[-1]["outcome"] == "closed"
+
+
+def test_a_policy_only_setup_already_in_place_closes_without_asking(setups):
+    policy_only(setups)
+    gh = all_set(policies=[live_policy(POLICY, 9)])
+    code, out = run(["1"], gh, answer="")
+    assert code == 0, out
+    assert "Apply?" not in out
+    assert "  Actions policy: already set" in out
+    assert "Done. Setup 1 is closed." in out
+
+
+def test_a_policy_only_setup_never_creates_the_repository(setups, dirs):
+    policy_only(setups)
+    gh = FakeGitHub(repo=None)
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert "  repository: absent (or not visible to the setup app); this setup sets only an Actions policy" in out
+    assert gh.writes() == []
+    assert "Apply?" not in out
+    assert not [c for c in gh.calls if c[0] in NOT_POLICY | {"policies"}]
+    setups.get(1)
+    assert audit_lines(dirs)[-1]["outcome"] == "open"
+
+
+def test_a_refused_policy_read_on_a_policy_only_setup_stays_open(setups, dirs):
+    policy_only(setups)
+    gh = all_set()
+    gh.fail["policies"] = GitHubError("GitHub GET returned 403: Resource not accessible by integration", 403, {})
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert "  Actions policy: unreadable by the setup app (403); the app may lack a permission" in out
+    assert gh.writes() == []
+    setups.get(1)
+    assert audit_lines(dirs)[-1]["outcome"] == "open"
+
+
+def test_the_listing_names_a_policy_only_setup(setups):
+    policy_only(setups)
+    code, out = run([])
+    assert code == 0
+    assert f'1  me/app  Actions policy "{POLICY_NAME}"' in out
+
+
 def test_decline_applies_nothing(setups, dirs):
     create(setups)
     gh = FakeGitHub(repo=None)
