@@ -71,6 +71,7 @@ EXCHANGE = {
     "bundle": ("Bundle", (".bundle",)),
     "body": ("Body file", (".md", ".txt")),
     "ruleset": ("Ruleset file", (".json",)),
+    "policy": ("Policy file", (".json",)),
 }
 
 

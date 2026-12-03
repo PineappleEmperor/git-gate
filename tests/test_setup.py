@@ -8,7 +8,7 @@ from conftest import call, commit, git, make_bundle
 from git_gate import Refused
 from git_gate.gate import InternalError
 from git_gate.handover import EXPIRES, Handovers
-from git_gate.setup import Setups, check_description, check_ruleset, check_secrets, check_topics
+from git_gate.setup import Setups, check_description, check_policy, check_ruleset, check_secrets, check_topics
 
 TEMPLATE = json.loads("""
 {
@@ -127,6 +127,143 @@ def test_ruleset_size():
 
 def test_ruleset_accepts_template():
     assert check_ruleset(json.dumps(TEMPLATE).encode(), "/w/r.json") == TEMPLATE
+
+
+POLICY = {
+    "name": "Allow pull_request_target for PR checks",
+    "enforcement": "active",
+    "conditions": {
+        "workflow_path": {
+            "include": [".github/workflows/pr-checks.yml", ".github/workflows/lint-pr.yml"],
+            "exclude": [],
+        }
+    },
+    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}],
+}
+
+
+def policy_with(change) -> bytes:
+    data = copy.deepcopy(POLICY)
+    change(data)
+    return json.dumps(data).encode()
+
+
+def _paths(*paths):
+    return lambda d: d["conditions"]["workflow_path"].update(include=list(paths))
+
+
+def _events(*events):
+    return lambda d: d["rules"][0]["parameters"].update(allowed_events=list(events))
+
+
+POLICY_REFUSALS = [
+    (lambda d: d.update(target="actions"), "keys the gate does not set"),
+    (lambda d: d.update(enforcement="evaluate"), "'active'"),
+    (lambda d: d.update(name="two\nlines"), "name"),
+    (lambda d: d.update(name="x" * 101), "name"),
+    (lambda d: d["conditions"].update(repository_name={"include": ["x"]}), "workflow_path"),
+    (lambda d: d.update(conditions={}), "workflow_path"),
+    (lambda d: d.update(conditions=5), "workflow_path"),
+    (lambda d: d.update(conditions=["workflow_path"]), "workflow_path"),
+    (lambda d: d.update(rules=5), "one restrict_action_events rule"),
+    (lambda d: d["rules"][0]["parameters"].update(other=1), "allowed_events"),
+    (_paths(), "workflow files"),
+    (_paths(*[f".github/workflows/w{i}.yml" for i in range(21)]), "workflow files"),
+    (_paths(".github/workflows/a.yml", ".github/workflows/a.yml"), "workflow files"),
+    (_paths("*.yml"), "workflow files"),
+    (_paths(".github/workflows/*.yml"), "workflow files"),
+    (_paths("~ALL"), "workflow files"),
+    (_paths(".github/workflows/../x.yml"), "workflow files"),
+    (_paths(".github/workflows/...yml"), "workflow files"),
+    (_paths("ci.yml"), "workflow files"),
+    (_paths(".github/workflows/sub/x.yml"), "workflow files"),
+    (_paths(".github/workflows/x.json"), "workflow files"),
+    (_paths(5), "workflow files"),
+    (lambda d: d["conditions"]["workflow_path"].update(exclude=[".github/workflows/a.yml"]), "exclude"),
+    (lambda d: d["conditions"]["workflow_path"].pop("exclude"), "exclude"),
+    (lambda d: d["rules"].append(copy.deepcopy(d["rules"][0])), "one restrict_action_events rule"),
+    (lambda d: d.update(rules=[{"type": "restrict_actions_actors", "parameters": {"allowed_actors": []}}]),
+     "one restrict_action_events rule"),
+    (lambda d: d.update(rules=[]), "one restrict_action_events rule"),
+    (lambda d: d["rules"][0].pop("parameters"), "allowed_events"),
+    (_events(), "allowed_events"),
+    (_events("Pull_Request"), "allowed_events"),
+    (_events("push", "push"), "allowed_events"),
+    (_events(*[f"e_{chr(97 + i)}" for i in range(21)]), "allowed_events"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("change", "fragment"), POLICY_REFUSALS)
+def test_policy_refusals(change, fragment):
+    with pytest.raises(Refused, match=fragment):
+        check_policy(policy_with(change), "/w/p.json")
+
+
+@pytest.mark.parametrize("data", [b"not json", b"[]", b"\xff"])
+def test_policy_not_an_object(data):
+    with pytest.raises(Refused, match="JSON object"):
+        check_policy(data, "/w/p.json")
+
+
+def test_policy_size():
+    pad = b" " * (65_536 - len(json.dumps(POLICY)))
+    assert check_policy(json.dumps(POLICY).encode() + pad, "/w/p.json") == POLICY
+    with pytest.raises(Refused, match="64 KiB"):
+        check_policy(json.dumps(POLICY).encode() + pad + b" ", "/w/p.json")
+
+
+def test_check_policy_accepts_the_ha_skills_policy():
+    assert check_policy(json.dumps(POLICY).encode(), "/w/p.json") == POLICY
+    yaml = policy_with(_paths(".github/workflows/pr-checks.yaml", ".github/workflows/my_lint.v2.yaml"))
+    assert check_policy(yaml, "/w/p.json")["conditions"]["workflow_path"]["include"][1].endswith(".v2.yaml")
+
+
+def test_policy_only_record_round_trips(tmp_path):
+    setups = Setups(tmp_path)
+    s = setups.create("me/app", None, (), None, policy=POLICY)
+    got = setups.get(s.id)
+    assert got == s
+    assert got.policy_only
+    assert got.policy == POLICY
+
+
+def test_full_record_keeps_its_policy(tmp_path):
+    setups = Setups(tmp_path)
+    s = setups.create("me/app", "A thing", ("a",), TEMPLATE, policy=POLICY)
+    got = setups.get(s.id)
+    assert got.policy == POLICY
+    assert not got.policy_only
+
+
+def test_a_record_without_a_policy_key_reads_as_full(tmp_path):
+    setups = Setups(tmp_path)
+    s = setups.create("me/app", "A thing", ("a",), TEMPLATE)
+    _tamper(setups, s.id, lambda d: d.pop("policy"))
+    got = setups.get(s.id)
+    assert got.policy is None
+    assert not got.policy_only
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (lambda d: d.update(handover=3), "policy-only"),
+        (lambda d: d.update(secrets=["X"]), "policy-only"),
+        (lambda d: d.update(topics=["a"]), "policy-only"),
+        (lambda d: d.update(description="d"), "policy-only"),
+        (lambda d: d.update(policy=None), "policy-only"),
+        (lambda d: d["policy"].update(enforcement="evaluate"), "Policy enforcement must be 'active'"),
+    ],
+    ids=["handover", "secrets", "topics", "description", "no policy", "policy enforcement"],
+)
+def test_a_tampered_policy_only_record_is_refused_on_load(tmp_path, change, reason):
+    setups = Setups(tmp_path)
+    s = setups.create("me/app", None, (), None, policy=POLICY)
+    _tamper(setups, s.id, change)
+    with pytest.raises(Refused) as e:
+        setups.get(s.id)
+    assert str(e.value).startswith(f"Setup {s.id} is unreadable: ")
+    assert reason in str(e.value)
 
 
 def test_topics():
@@ -356,9 +493,13 @@ def _tamper(setups, id, change):
         (lambda d: d.update(secrets=["GITHUB_X"]), "must not start with GITHUB_"),
         (lambda d: d.update(secrets=["lower"]), "secret names ('lower',) are not as repo_setup checks them."),
         (lambda d: d.update(handover=0), "handover 0 is not a handover id."),
+        (lambda d: d.update(ruleset=None), "must be full"),
+        (lambda d: d.update(description=None), "must be full"),
+        (lambda d: d.update(policy={"name": "x"}), "Policy"),
     ],
     ids=["bypass actors", "enforcement", "extra key", "bad topic", "no topics", "repo .git", "repo dots",
-         "two-line description", "untrimmed description", "reserved secret", "lower-case secret", "handover 0"],
+         "two-line description", "untrimmed description", "reserved secret", "lower-case secret", "handover 0",
+         "no ruleset", "no description", "bad policy"],
 )  # fmt: skip
 def test_a_tampered_record_is_refused_on_load(tmp_path, change, reason):
     setups = Setups(tmp_path)
