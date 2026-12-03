@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import anyio
@@ -13,7 +14,7 @@ from mcp.types import CallToolResult, TextContent
 from conftest import git, make_bundle
 from git_gate import Refused, call
 from git_gate.gate import Gate
-from git_gate.server import INSTRUCTIONS, Relay, build
+from git_gate.server import INSTRUCTIONS, Relay, build, merging_here
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -65,9 +66,105 @@ def test_server_tools_equal_call_tools(env):
     assert set(registered) == set(call.TOOLS) == TOOLS
 
 
-def test_tool_parameters_match_the_gate_methods(env):
+def merging(env):
+    """The server as a session that may merge sees it."""
+    return build(env.gate, merging=lambda: True)
+
+
+def test_pr_merge_is_listed_only_where_merging_is_on(env):
+    assert set(call.HIDDEN) == {"pr_merge"} and not set(call.HIDDEN) & set(call.TOOLS)
+    assert {t.name for t in anyio.run(build(env.gate, merging=lambda: False).list_tools)} == TOOLS
+    assert {t.name for t in anyio.run(merging(env).list_tools)} == TOOLS | {"pr_merge"}
+
+
+def test_pr_merge_prompts_as_any_tool_does(env):
+    """No readOnlyHint, and no requiresUserInteraction, which would take "Always allow" away."""
+    answer = _over_stdio(merging(env), {"method": "tools/list", "params": {}})
+    [tool] = [t for t in answer["result"]["tools"] if t["name"] == "pr_merge"]
+    assert "annotations" not in tool and "_meta" not in tool
+
+
+def test_pr_merge_tells_the_agent_what_it_needs(env):
+    [tool] = [t for t in anyio.run(merging(env).list_tools) if t.name == "pr_merge"]
+    text = " ".join(tool.description.split())
+    for needed in ("full 40-character", "deploys=true", "have another agent review", "call again", "Dependabot"):
+        assert needed in text, needed
+
+
+def test_pr_merge_reaches_the_gate(env):
+    arguments = {"repo": "me/app", "number": 7, "sha": "a" * 40, "title": "feat: x"}
+    with pytest.raises(ToolError, match="Merging is the user's in this repo"):
+        anyio.run(merging(env).call_tool, "pr_merge", arguments)
+
+
+def test_the_instructions_are_true_with_and_without_merging():
+    text = " ".join(INSTRUCTIONS.split())
+    assert "pr_merge" not in text
+    assert "the user merges" in text and "unless a tool in your list" in text
+    assert "never ask for merging to be switched on" in text
+
+
+def test_the_tool_appears_when_the_user_switches_merging_on(env, monkeypatch):
+    """The predicate `main` uses, from the rules file and the folder the server runs in."""
+    monkeypatch.setenv("GIT_GATE_CONFIG_DIR", str(env.cfg))
+    monkeypatch.chdir(env.ws)
+    rules = env.cfg / "rules.toml"
+    rules.write_text(f'[sessions."{env.ws}"]\nrepo = "me/app"\n')
+    assert merging_here() is False
+    rules.write_text(f'[sessions."{env.ws}"]\nrepo = "me/app"\nmerge = ["me/app"]\n')
+    assert merging_here() is True
+
+
+def test_the_real_server_lists_the_tool_mid_conversation(env):
+    """The process a client starts, over its pipes: the user's edit of the rules shows up by itself."""
+    rules = env.cfg / "rules.toml"
+    rules.write_text(f'[sessions."{env.ws}"]\nrepo = "me/app"\n')
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "git_gate"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        text=True, cwd=env.ws,
+        env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin", "HOME": str(env.tmp), "GIT_GATE_CONFIG_DIR": str(env.cfg),
+             "GIT_GATE_STATE_DIR": str(env.state)},
+    )  # fmt: skip
+
+    def send(method: str, params: dict, id: int | None = None) -> None:
+        message = {"jsonrpc": "2.0", "method": method, "params": params} | ({"id": id} if id else {})
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+
+    def until(found) -> dict:
+        while line := proc.stdout.readline():
+            if found(message := json.loads(line)):
+                return message
+        raise AssertionError("the server stopped")
+
+    def names(id: int) -> set[str]:
+        send("tools/list", {}, id)
+        return {t["name"] for t in until(lambda m: m.get("id") == id)["result"]["tools"]}
+
+    killer = threading.Timer(30, proc.kill)  # readline has no timeout of its own
+    killer.start()
+    try:
+        info = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}
+        send("initialize", info, 1)
+        assert until(lambda m: m.get("id") == 1)["result"]["capabilities"]["tools"]["listChanged"] is True
+        send("notifications/initialized", {})
+        assert names(2) == TOOLS
+        rules.write_text(f'[sessions."{env.ws}"]\nrepo = "me/app"\nmerge = ["me/app"]\n')
+        until(lambda m: m.get("method") == "notifications/tools/list_changed")
+        assert names(3) == TOOLS | {"pr_merge"}
+        (env.cfg / "disabled").touch()
+        until(lambda m: m.get("method") == "notifications/tools/list_changed")
+        assert names(4) == TOOLS
+    finally:
+        killer.cancel()
+        proc.kill()
+        proc.communicate()
+
+
+@pytest.mark.parametrize("server", [lambda env: build(env.gate), merging])
+def test_tool_parameters_match_the_gate_methods(env, server):
     """A tool schema that drifts from its Gate method would fail only at call time, in the child."""
-    for tool in anyio.run(build(env.gate).list_tools):
+    for tool in anyio.run(server(env).list_tools):
         params = list(inspect.signature(getattr(Gate, tool.name)).parameters.values())[3:]  # self, rules, token
         schema = tool.input_schema
         assert set(schema["properties"]) == {p.name for p in params}, tool.name
@@ -75,7 +172,7 @@ def test_tool_parameters_match_the_gate_methods(env):
 
 
 def test_every_tool_has_a_docstring(env):
-    for tool in anyio.run(build(env.gate).list_tools):
+    for tool in anyio.run(merging(env).list_tools):
         assert len(tool.description or "") > 40, tool.name
 
 

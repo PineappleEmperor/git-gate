@@ -1,11 +1,14 @@
 """The few GitHub REST calls the gate makes itself."""
 
+import http.client
 import json
 import math
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from git_gate import Refused
 
@@ -26,8 +29,28 @@ PER_PAGE = 100
 MAX_PAGES = 10  # pages of one list the gate reads: at most PER_PAGE * MAX_PAGES entries
 
 
+API_VERSION = "2022-11-28"
+MERGE_API_VERSION = "2026-03-10"  # the version the async merge calls are documented for
+MERGE_ID = re.compile(r"[0-9A-Za-z-]{1,64}")  # fullmatch only: it goes into a URL
+
+
 class FromGitHub(Refused):
     """A refusal whose message carries text GitHub sent, which the agent must treat as data."""
+
+
+class NoAnswer(Refused):
+    """GitHub gave no readable answer to a merge call, so whether it took the request is unknown."""
+
+
+@dataclass(frozen=True)
+class Answer:
+    """GitHub's answer to a merge call. Every status is an answer, since the caller must tell a no
+    from a maybe. `limited` marks a rate limit; `said` is GitHub's message, cleaned."""
+
+    status: int
+    data: dict
+    limited: bool
+    said: str
 
 
 class GitHubError(FromGitHub):
@@ -153,18 +176,7 @@ class GitHub:
         """
         if data is None and method == "POST":
             data = {}
-        req = urllib.request.Request(
-            f"{self.api}/{path}",
-            data=json.dumps(data).encode() if data is not None else None,
-            method=method,
-            headers={
-                "Authorization": f"Bearer {self.token}",
-                "Accept": accept,
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "git-gate",
-                **({"Content-Type": "application/json"} if data is not None else {}),
-            },
-        )
+        req = self._built(method, path, data, accept, API_VERSION)
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
                 self._saw(getattr(resp, "headers", None))
@@ -187,16 +199,72 @@ class GitHub:
             return body
         return json.loads(body) if body else {}
 
-    @staticmethod
-    def _message(error: urllib.error.HTTPError) -> tuple[str, list[str]]:
-        """GitHub's JSON error body: its `message` ("" when there is none) and the messages or codes
-        of its `errors` list, which say what a 422 "Validation Failed" was about."""
+    def _built(self, method: str, path: str, data: dict | None, accept: str, version: str) -> urllib.request.Request:
+        return urllib.request.Request(
+            f"{self.api}/{path}",
+            data=json.dumps(data).encode() if data is not None else None,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": accept,
+                "X-GitHub-Api-Version": version,
+                "User-Agent": "git-gate",
+                **({"Content-Type": "application/json"} if data is not None else {}),
+            },
+        )
+
+    def _answer(self, method: str, path: str, data: dict | None = None) -> Answer:
+        """GitHub's answer to a merge call, whatever its status; NoAnswer when there is none to read."""
+        req = self._built(method, path, data, "application/vnd.github+json", MERGE_API_VERSION)
+        try:
+            try:
+                with self._opener.open(req, timeout=self.timeout) as resp:
+                    status, headers, body = resp.status, resp.headers, resp.read()
+            except urllib.error.HTTPError as e:
+                status, headers, body = e.code, e.headers, e.read()
+            found = json.loads(body)
+        except (OSError, http.client.HTTPException, ValueError, Refused) as e:
+            raise NoAnswer(f"GitHub {method} {path} gave no readable answer ({type(e).__name__}).") from None
+        if not isinstance(found, dict):
+            raise NoAnswer(f"GitHub {method} {path} gave no readable answer.")
+        self._saw(headers)
+        message, detail = self._said(found)
+        limited = _rate_limited(status, message, headers)
+        return Answer(status, found, limited, self._clean("; ".join(m for m in (message, *detail) if m)))
+
+    def merge_async(self, repo: str, number: int, sha: str, title: str, body: str) -> Answer:
+        """Ask GitHub to squash-merge a pull request whose head is `sha`, through the target branch's
+        merge queue if it has one. Rules are never bypassed: no argument changes that."""
+        data = {
+            "sha": sha, "merge_method": "squash", "commit_title": title, "commit_message": body,
+            "merge_action": "default", "bypass_rules": False,
+        }  # fmt: skip
+        return self._answer("PUT", f"repos/{repo}/pulls/{number}/merge-async", data)
+
+    def merge_request(self, repo: str, number: int, uuid: str) -> Answer:
+        """The state of a merge GitHub was asked for."""
+        if not isinstance(uuid, str) or not MERGE_ID.fullmatch(uuid):
+            raise Refused(f"{str(uuid)[:80]!r} is not a merge request id.")
+        return self._answer("GET", f"repos/{repo}/pulls/{number}/merge-async/{uuid}")
+
+    def is_private(self, repo: str) -> bool:
+        """Whether GitHub clearly says the repository is private; an internal one is not."""
+        found = self._request("GET", f"repos/{repo}")
+        return found.get("private") is True and found.get("visibility") == "private"
+
+    @classmethod
+    def _message(cls, error: urllib.error.HTTPError) -> tuple[str, list[str]]:
+        """What GitHub's JSON error body says, as `_said` gives it; ("", []) when it cannot be read."""
         try:
             data = json.loads(error.read())
         except OSError, ValueError, AttributeError:
             return "", []
-        if not isinstance(data, dict):
-            return "", []
+        return cls._said(data) if isinstance(data, dict) else ("", [])
+
+    @staticmethod
+    def _said(data: dict) -> tuple[str, list[str]]:
+        """A JSON answer's `message` ("" when there is none) and the messages or codes of its `errors`
+        list, which say what a 422 "Validation Failed" was about."""
         errors = data.get("errors")
         detail = [
             str(e.get("message") or e.get("code") or "") if isinstance(e, dict) else str(e)

@@ -20,8 +20,9 @@ REPO_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 GROUP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 ACCESS_LEVELS = ("read", "write")
 REPO_KEYS = ("access", "handover_paths", "push_deploys")
-OPTION_KEYS = ("handover_paths", "push_deploys")
-SESSION_KEYS = ("repo", "read", "write")
+OPTION_KEYS = ("handover_paths", "push_deploys", "no_ci")
+SESSION_KEYS = ("repo", "read", "write", "merge")
+NO_CI = "no CI on this repo"
 SETTINGS = ("protected_branches", "git_timeout_seconds", "gh_timeout_seconds")
 TOP_KEYS = ("workspaces", "protected_branches", "repos", "git_timeout_seconds", "gh_timeout_seconds")
 TOP_KEYS_V2 = (*SETTINGS, "groups", "sessions", "repos")
@@ -103,6 +104,7 @@ def label(*keys: str) -> str:
 class RepoOptions:
     handover_paths: tuple[str, ...] = DEFAULT_HANDOVER_PATHS
     push_deploys: bool = False
+    no_ci: bool = False
 
 
 @dataclass(frozen=True)
@@ -110,6 +112,7 @@ class RepoRules:
     access: str  # "read" | "write"
     handover_paths: tuple[str, ...]
     push_deploys: bool
+    no_ci: bool = False  # pull requests may merge without checks
 
 
 @dataclass(frozen=True)
@@ -118,6 +121,10 @@ class Session:
     access: dict[str, str]  # lower-case "owner/name" -> "read" | "write", the strongest of its grants
     via: dict[str, tuple[str, ...]]  # lower-case "owner/name" -> what grants it: "repo", "write", "read @group"
     names: dict[str, str]  # lower-case "owner/name" -> as the file first spells it
+    merge: frozenset[str] = frozenset()  # lower-case "owner/name" it may merge in, where it also has write
+
+    def may_merge(self, key: str) -> bool:
+        return key in self.merge and self.access.get(key) == "write"
 
 
 @dataclass(frozen=True)
@@ -163,6 +170,10 @@ class Rules:
                 raise Refused(self._denied(repo, "can only read", "write"))
             raise Refused(f"{repo} is read-only in rules.toml; this call needs write access.")
 
+    def may_merge(self, repo: str) -> bool:
+        """Whether the calling session may merge pull requests in `repo`; never under v1 rules."""
+        return self.session is not None and self.session.may_merge(repo.lower())
+
     def _denied(self, repo: str, what: str, level: str) -> str:
         if self.session is None:
             return f"{repo}: no git-gate session is in effect, so there is no access to any repo."
@@ -185,7 +196,7 @@ class Rules:
         repos = {}
         for name, level in session.access.items():
             opts = self.options.get(name, RepoOptions())
-            repos[name] = RepoRules(level, opts.handover_paths, opts.push_deploys)
+            repos[name] = RepoRules(level, opts.handover_paths, opts.push_deploys, opts.no_ci)
         return replace(self, workspaces=(session.folder,), repos=repos, session=session)
 
     def session_for(self, cwd: str | None) -> Session | None:
@@ -230,10 +241,14 @@ def _parse_options(entry: dict) -> RepoOptions:
     if not isinstance(extra, list) or not all(isinstance(p, str) for p in extra):
         raise Refused("handover_paths must be a list of path patterns.")
     patterns = tuple(canonical_pattern(p) for p in extra)
-    push_deploys = entry.get("push_deploys", False)
-    if not isinstance(push_deploys, bool):
-        raise Refused("push_deploys must be true or false.")
-    return RepoOptions(tuple(dict.fromkeys(DEFAULT_HANDOVER_PATHS + patterns)), push_deploys)
+    for key in ("push_deploys", "no_ci"):
+        if not isinstance(entry.get(key, False), bool):
+            raise Refused(f"{key} must be true or false.")
+    return RepoOptions(
+        tuple(dict.fromkeys(DEFAULT_HANDOVER_PATHS + patterns)),
+        entry.get("push_deploys", False),
+        entry.get("no_ci", False),
+    )
 
 
 def _parse_repo(name: str, entry: object) -> RepoRules:
@@ -386,6 +401,14 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
                     ("sessions", folder),
                 )
             )
+    for name, opts in options.items():
+        if opts.no_ci:
+            warnings.append(
+                Problem(
+                    f"{NO_CI}: {label('repos', name)} has no_ci, so a pull request there can merge without checks.",
+                    ("repos", name),
+                )
+            )
     reached = {name for s in sessions for name in s.access}
     for name in options:
         if name not in reached and not problems:  # a session with problems reaches nothing yet
@@ -476,7 +499,7 @@ def _parse_repo_options(table: dict, problems: list[Problem]) -> dict[str, RepoO
         if not isinstance(entry, dict):
             problems.append(
                 Problem(
-                    f"{named} must be a table of handover_paths and push_deploys, got {entry!r}; with [sessions], "
+                    f"{named} must be a table of {', '.join(OPTION_KEYS)}, got {entry!r}; with [sessions], "
                     "access is set per session.",
                     where,
                 )
@@ -526,11 +549,13 @@ def _parse_session(
                 )
             )
     if not isinstance(entry, dict):
-        problems.append(Problem(f"{named} must be a table of repo, read and write, got {entry!r}.", where))
+        problems.append(Problem(f"{named} must be a table of repo, read, write and merge, got {entry!r}.", where))
         return None
     unknown = sorted(set(entry) - set(SESSION_KEYS))
     if unknown:
-        problems.append(Problem(f"{named} has unknown keys {unknown}; a session takes repo, read and write.", where))
+        problems.append(
+            Problem(f"{named} has unknown keys {unknown}; a session takes repo, read, write and merge.", where)
+        )
 
     access: dict[str, str] = {}
     via: dict[str, list[str]] = {}
@@ -562,9 +587,21 @@ def _parse_session(
                     grant(repo, level, f"{level} {entry_}")
             else:
                 problems.append(Problem(f"{named} {level}: {entry_!r} names no group in [groups].", (*where, level)))
+    merge = set()
+    for entry_ in _entries((*where, "merge"), entry.get("merge", []), problems):
+        if entry_.startswith("@"):
+            problems.append(
+                Problem(f"{named} merge: {entry_!r} is a group; name each owner/name repo.", (*where, "merge"))
+            )
+        else:
+            merge.add(entry_.lower())
     if real is None or len(problems) > count:
         return None
-    return Session(real, access, {k: tuple(v) for k, v in via.items()}, names)
+    for repo in sorted(r for r in merge if access.get(r) != "write"):
+        warnings.append(
+            Problem(f"{named} merge: the session cannot write {repo}, so merging stays off there.", (*where, "merge"))
+        )
+    return Session(real, access, {k: tuple(v) for k, v in via.items()}, names, frozenset(merge))
 
 
 def load_rules(cfg: Path | None = None, extra_forbidden: tuple[Path, ...] = ()) -> Rules:
@@ -580,6 +617,17 @@ def load_rules(cfg: Path | None = None, extra_forbidden: tuple[Path, ...] = ()) 
     if checked.problems:
         raise Refused("\n".join(f"{path}: {p.text}" for p in checked.problems))
     return checked.rules
+
+
+def merge_on(cfg: Path | None = None, cwd: str | None = None) -> bool:
+    """Whether the session of the folder `cwd` may merge in any repo, as the rules are now. The server
+    asks, to decide whether to list the merge tool; a gate that would refuse every call answers no."""
+    try:
+        check_enabled(cfg)
+        rules = load_rules(cfg).scoped(cwd)
+    except Refused:
+        return False
+    return any(rules.may_merge(repo) for repo in rules.repos)
 
 
 def load_token(cfg: Path | None = None) -> str:

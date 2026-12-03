@@ -18,6 +18,7 @@ from pathlib import Path
 
 from git_gate import Refused
 from git_gate.config import (
+    NO_CI,
     OPTION_KEYS,
     SESSION_KEYS,
     SETTINGS,
@@ -39,6 +40,9 @@ usage: gitgaterules <command>
   show                                     each session's repos, read or write, groups expanded
   grant <folder> read|write <repo|@group>  let a session read or write a repo or a group's repos
   revoke <folder> <repo|@group>            take a grant (or the session's own repo) away
+  grant <folder> merge <repo>              let a session merge pull requests in a repo it can write
+  revoke <folder> merge <repo>             stop that, and leave its other grants alone
+  no-ci <repo> on|off                      let pull requests there merge without any checks
   add-session <folder> [--repo <repo>]     make a project folder a session, with its own repo
   remove-session <folder>                  remove a session
   group <name> add|remove <repo|@group>    change a group, making it if it is new
@@ -201,12 +205,16 @@ def cmd_show(args: list[str], say) -> int:
         lines = [shown(s.folder)]
         width = max((len(n) for n in s.names.values()), default=0)
         for key in sorted(s.access, key=lambda k: (s.access[k] != "write", k)):
-            via = ", ".join(VIA.get(v, v) for v in s.via[key])
+            via = ", ".join([*(VIA.get(v, v) for v in s.via[key]), *(["merge"] if s.may_merge(key) else [])])
             lines.append(f"  {s.access[key]:<5}  {s.names[key]:<{width}}  {shown(via)}")
         if len(lines) == 1:
             lines.append("  (no repos)")
         blocks.append("\n".join(lines))
     say("\n\n".join(blocks) if blocks else "(no sessions)")
+    no_ci = [w for w in checked.warnings if w.text.startswith(NO_CI)]
+    if no_ci:
+        say()
+        _say_problems(Checked(None, [], no_ci), text, say)
     return 0
 
 
@@ -219,6 +227,8 @@ HEADER = """\
 INLINE = 100  # a list longer than this on one line gets one entry per line
 TABLE_ORDER = ("groups", "sessions", "repos")
 KEY_ORDER = {"sessions": SESSION_KEYS, "repos": OPTION_KEYS}
+# A session's lists, left out when empty: a file with no merge entry must load on releases without merging.
+GRANTS = ("read", "write", "merge")
 
 
 class EditError(Exception):
@@ -244,7 +254,7 @@ def _sameness(table: str, key: str):
     """How the gate compares this list's entries: dedup must never merge two it tells apart.
     Repo names ignore case; handover paths are compared in canonical form; anything else
     (protected_branches is matched case-sensitively) only when identical."""
-    if table == "groups" or (table == "sessions" and key in ("read", "write")):
+    if table == "groups" or (table == "sessions" and key in GRANTS):
         return _repo_entry
     if table == "repos" and key == "handover_paths":
         return _pattern
@@ -287,7 +297,7 @@ def _entries_of(table: str, entries: dict, order: tuple[str, ...], where: str) -
         value = entries[key]
         if isinstance(value, dict):
             raise EditError(f"gitgaterules cannot rewrite the table {where}.{key}; fix it by hand.")
-        if isinstance(value, list) and not value and key in ("read", "write"):
+        if isinstance(value, list) and not value and key in GRANTS:
             continue
         lines.append(_line(table, key, value, f"{where}.{key}"))
     return lines
@@ -386,9 +396,16 @@ def save(path: Path, old: bytes | None, new: str, say) -> tuple[int, Checked | N
     return 0, checked
 
 
-def _edit(say, change) -> tuple[int, Checked | None]:
+def _merging(checked: Checked | None) -> set[tuple[str, str]]:
+    """Every (folder, repo) where a session may merge."""
+    sessions = checked.rules.sessions if checked and checked.rules else ()
+    return {(str(s.folder), repo) for s in sessions for repo in s.merge if s.may_merge(repo)}
+
+
+def _edit(say, change, *, merging: bool = False) -> tuple[int, Checked | None]:
     """Apply `change` to the parsed v2 file (a missing file starts empty) and save the result.
-    The current file need not be valid, so an edit can mend it; the result must be."""
+    The current file need not be valid, so an edit can mend it; the result must be. An edit that is
+    not about `merging` says so when it brings a leftover merge entry back to life."""
     path = rules_path()
     try:
         old = path.read_bytes()
@@ -411,7 +428,12 @@ def _edit(say, change) -> tuple[int, Checked | None]:
         return 1, None
     if note:
         say(note)
-    return save(path, old, new, say)
+    code, checked = save(path, old, new, say)
+    if checked and not merging:
+        before = _merging(check_rules(old.decode(), config_dir()) if old is not None else None)
+        for folder, repo in sorted(_merging(checked) - before):
+            say(f"Note: merging is on again for {shown(folder)} in {shown(repo)}: it still had a merge entry.")
+    return code, checked
 
 
 def _same_folder(a: str, b: str) -> bool:
@@ -458,16 +480,73 @@ def _usage(say) -> int:
     return 2
 
 
+def _repo(target: str) -> str:
+    if not valid_repo(target):
+        raise EditError(f"{target!r} is not an owner/name repo; merging is set for one repo at a time.")
+    return target
+
+
+def _grant_merge(folder: str, target: str, say) -> int:
+    def change(data: dict) -> str:
+        key, entry = _session(data, folder)
+        entries = entry.setdefault("merge", [])
+        if not isinstance(entries, list):
+            raise EditError(f"{label('sessions', key)} merge is not a list; fix it by hand.")
+        if not any(isinstance(e, str) and _same_entry(e, _repo(target)) for e in entries):
+            entries.append(_repo(target))
+        return ""
+
+    return _edit(say, change, merging=True)[0]
+
+
+def _revoke_merge(folder: str, target: str, say) -> int:
+    def change(data: dict) -> str:
+        key, entry = _session(data, folder)
+        if not _drop(entry.get("merge"), target):
+            raise EditError(f"Merging in {shown(target)} is not granted to {shown(key)}.")
+        return ""
+
+    return _edit(say, change, merging=True)[0]
+
+
+def cmd_no_ci(args: list[str], say) -> int:
+    if len(args) != 2 or args[1] not in ("on", "off"):
+        return _usage(say)
+    target, state = args
+
+    def change(data: dict) -> str:
+        repos = data.setdefault("repos", {})
+        if not isinstance(repos, dict):
+            raise EditError("repos is not a table; fix it by hand, then run gitgaterules check.")
+        name = next((n for n in repos if n.lower() == _repo(target).lower()), target)
+        options = repos.setdefault(name, {})
+        if not isinstance(options, dict):
+            raise EditError(f"{label('repos', name)} is not a table; fix it by hand.")
+        if state == "on":
+            options["no_ci"] = True
+        else:
+            options.pop("no_ci", None)
+            if not options:
+                del repos[name]
+        return ""
+
+    return _edit(say, change)[0]
+
+
 def cmd_grant(args: list[str], say) -> int:
-    if len(args) != 3 or args[1] not in ("read", "write"):
+    if len(args) != 3 or args[1] not in GRANTS:
         return _usage(say)
     folder, level, target = args
+    if level == "merge":
+        return _grant_merge(folder, target, say)
     other = "read" if level == "write" else "write"
 
     def change(data: dict) -> str:
         key, entry = _session(data, folder)
         _target(target)
         moved = _drop(entry.get(other), target)
+        if level == "read":
+            _drop(entry.get("merge"), target)
         entries = entry.setdefault(level, [])
         if not isinstance(entries, list):
             raise EditError(f"{label('sessions', key)} {level} is not a list; fix it by hand.")
@@ -479,6 +558,8 @@ def cmd_grant(args: list[str], say) -> int:
 
 
 def cmd_revoke(args: list[str], say) -> int:
+    if len(args) == 3 and args[1] == "merge":
+        return _revoke_merge(args[0], args[2], say)
     if len(args) != 2:
         return _usage(say)
     folder, target = args
@@ -487,7 +568,7 @@ def cmd_revoke(args: list[str], say) -> int:
     def change(data: dict) -> str:
         key, entry = _session(data, folder)
         found.append(key)
-        dropped = [level for level in ("write", "read") if _drop(entry.get(level), target)]
+        dropped = [level for level in GRANTS if _drop(entry.get(level), target)]
         own = entry.get("repo")
         if isinstance(own, str) and _same_entry(own, target):
             del entry["repo"]
@@ -833,6 +914,7 @@ COMMANDS = {
     "add-session": cmd_add_session,
     "remove-session": cmd_remove_session,
     "group": cmd_group,
+    "no-ci": cmd_no_ci,
 }
 
 

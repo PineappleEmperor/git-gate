@@ -325,6 +325,53 @@ Expect: (a) yes, (b) yes, (c) refused. Any other answer needs a code change befo
 
 9. User: delete `<scratch>` on GitHub yourself (Settings, Danger Zone).
 
+## 13. Merging (`pr_merge`)
+
+Run in a private repo with CI, `<repo>`, whose session folder is `<folder>`. The token needs Commit
+statuses (read). Do steps 1 and 9 in Claude Code and in every other client you use.
+
+1. User: with a chat open in `<folder>` since after the install, run
+   `gitgaterules grant <folder> merge <repo>`.
+
+Expect: within a few seconds the chat can use `pr_merge`, without a restart. If it cannot, note the
+client, then reconnect git-gate and go on.
+
+2. Agent: open a draft pull request and call `pr_merge` with its head commit.
+
+Expect: a refusal saying it is a draft.
+
+3. User: push a pull request that changes a workflow. Agent: call `pr_merge` on it.
+
+Expect: a refusal naming the file and the pull request's URL.
+
+4. Agent: push a small change, open a pull request and call `pr_merge` at once, with
+   `delete_branch=true`. One of its commit messages holds `[skip ci]`; the title and body do not.
+
+Expect: the call refuses while CI runs, or waits up to 3 minutes for it to start. Once CI has passed, the
+reply is `Merged pull request #N of <repo> into main as <sha>` and `Deleted <branch>`. The commit on
+`main` is a squash and holds only the given title and body.
+
+5. Agent: call `pr_merge` again with the same arguments.
+
+Expect: the pull request is already merged, and this call did not merge it.
+
+6. Agent: merge another pull request without `body_file`.
+
+Expect: the commit has no body. Record it if GitHub added one.
+
+7. Agent: merge a Dependabot update to an Actions version, after another agent reviewed it.
+
+Expect: merged, or GitHub's refusal about workflows. Record which.
+
+8. User: `tail -n 1 ~/.local/state/git-gate/audit.log`.
+
+Expect: `"tool": "pr_merge"`, the chat's `cwd`, `"merge": "merged"` and the merged commit as `merge_sha`.
+If GitHub refused step 7, look at step 6's line instead.
+
+9. User: run `gitgaterules revoke <folder> merge <repo>`.
+
+Expect: `pr_merge` goes from the chat.
+
 ## Result
 
 The run passes when every Expect above held. Record the release sha, the date, and the first

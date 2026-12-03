@@ -46,7 +46,8 @@ parsed `gh` command line.
 ## Non-goals
 
 - Merging PRs, creating or moving tags and releases, force-pushing, pushing workflow or other
-  handover paths: all stay the user's, done from their own terminal or the web UI.
+  handover paths: all stay the user's, done from their own terminal or the web UI. (Merging: replaced by
+  [the 2026-12-02 design](2026-12-02-pr-merge-design.md), which lets the user switch it on per repo.)
 - GitHub App per-repo tokens (still parked).
 - Protecting against programs running as the user outside the sandbox. They can read the token
   file directly; the user account is the trust boundary.

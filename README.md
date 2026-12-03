@@ -3,11 +3,13 @@
 An MCP server that gives sandboxed Claude Code agents GitHub access while the token stays outside
 the sandbox. Agents get `clone`, `fetch`, `push` and `prune`, typed reads (`pr_read` and
 `issue_read` views and lists, `checks`, `run`, `runs`, `release`, `file`, `api_get`) and typed
-writes (`pr_write`, `issue_write`, `triage`, `workflow_run`, `label`). There is no `gh`. Anything
-the gate will not do for an agent becomes a handover the user runs with `gitgatepush <id>`.
+writes (`pr_write`, `issue_write`, `triage`, `workflow_run`, `label`). Where the user switches it on,
+they also get `pr_merge`. There is no `gh`. A push the gate will not make for an agent becomes a
+handover the user runs with `gitgatepush <id>`.
 
 - Design: [docs/superpowers/specs/2026-10-25-gate-rework-design.md](docs/superpowers/specs/2026-10-25-gate-rework-design.md)
-  (current). The earlier [docs/design.md](docs/design.md) and [docs/plan.md](docs/plan.md) are
+  (current), with merging in
+  [docs/superpowers/specs/2026-12-02-pr-merge-design.md](docs/superpowers/specs/2026-12-02-pr-merge-design.md). The earlier [docs/design.md](docs/design.md) and [docs/plan.md](docs/plan.md) are
   superseded for git and `gh` mechanics; plan.md still holds the token, config and install layout.
 - What the skill repositories must change: [docs/skills-migration.md](docs/skills-migration.md).
 - The live check on a real repo: [docs/smoke.md](docs/smoke.md).
@@ -25,8 +27,8 @@ the sandbox boundary as bundles and body files:
 - Fetch: the gate's `fetch(repo, bundle, have)`, then
   `git fetch --prune <bundle> '+refs/heads/*:refs/remotes/origin/*'`. `have` is the output of
   `git for-each-ref --format='%(objectname)' refs/remotes/origin`.
-- GitHub writes go through the typed tools. Approving and merging PRs, force-pushes, tags and
-  releases, and changes under handover paths are the user's.
+- GitHub writes go through the typed tools. Approving PRs, force-pushes, tags and releases, and changes
+  under handover paths are the user's. So is merging, except where it is [switched on](#merging).
 
 When the gate refuses a push the user should make, the refusal says why and names
 `gitgatepush <id>`. The user runs it in their own terminal: it shows the repo, branch, commits and
@@ -81,6 +83,8 @@ escapes and control characters.
   Actions secrets it needs) and answers with `gitgatesetup <id>` for the user. It never calls GitHub.
   Claude Code asks you before every `repo_setup` call, in every permission mode.
   See [Repo setup](#repo-setup).
+- `pr_merge(repo, number, sha, title, body_file?, deploys?, delete_branch?)`: squash-merges a pull
+  request. Listed only in sessions that may merge. See [Merging](#merging).
 
 With `wait=true`, `checks` and `run` poll GitHub inside the one call: every 15 s, then 30 s, then
 every 60 s, until nothing is queued or in progress. A rate limit is waited out rather than failing:
@@ -89,7 +93,56 @@ to 5 minutes; no wait is shorter than 15 s. Before each poll after the first the
 that it is switched on, that the session still has access, and that the token is unchanged, and
 refuses if not. After `timeout_minutes` (at most 20, well inside the 30 minutes after which Claude
 Code drops a silent stdio tool call) the call answers with the state so far and says it is still
-running. Merging stays the user's.
+running.
+
+## Merging
+
+Merging is off until you switch it on for one session and one repo, from your own terminal:
+
+```bash
+gitgaterules grant <folder> merge <owner/name>     # chats started in <folder> may merge there
+gitgaterules revoke <folder> merge <owner/name>
+gitgaterules no-ci <owner/name> on|off             # let pull requests there merge without any checks
+```
+
+The session also needs write access to the repo. `pr_merge` then appears in its open chats within a few
+seconds, and goes again when you revoke it. A client that does not pick up the change needs git-gate
+reconnected (`/mcp` in Claude Code) or a new chat. Chats that were open before the release with
+`pr_merge` was installed need one restart.
+
+The gate merges only when all of this holds, and reads most of it again just before it asks GitHub:
+
+- The repository is private.
+- The pull request is open, not a draft, from a branch of the same repo, into the default branch, and
+  without conflicts. Its head is the exact commit the agent named.
+- Every check on that commit finished, none failed and at least one succeeded. CI can take a while to
+  start, so a commit counts only 3 minutes after the gate first had it, or at once when GitHub shows the
+  pull request and its oldest check to be older than that. With `no_ci`, no check is needed, and every
+  reply warns "no CI on this repo".
+- The merge changes nothing under a handover path, nor what a symlink there leads to. Dependabot's
+  updates to GitHub Actions versions are the exception: a workflow file where only the refs of `uses:`
+  lines, and their comments, change. The tool tells agents to have another agent review those first; the
+  gate cannot check that they did.
+- For a repo with `push_deploys`, the call has `deploys=true`, so the permission prompt shows it.
+
+It uses GitHub's async merge call, with a squash and the title and body the agent gives. A repo with a
+merge queue uses the queue, whose own settings then decide the method and message. The gate never asks
+GitHub to bypass a rule. The reply says merged, queued, still merging or unknown, and calling again with
+the same arguments checks on the last two.
+
+What to know before switching it on:
+
+- The token needs Commit statuses (read), or every merge is refused. GitHub hides check runs of private
+  repos from it, so the commit's Actions runs stand in and checks from other apps go unseen.
+- "Always allow" on `pr_merge` covers every merge in that project, deploying ones included. A rule that
+  allows all of git-gate's tools, such as `mcp__git-gate__*`, covers it too. In Claude Code's `auto` and
+  `bypassPermissions` modes it can run without asking.
+- `push_deploys` is how the gate knows that a merge deploys. Set it for a repo that deploys from its
+  default branch.
+- Composite actions run inside workflows but are not a default handover path. Add `.github/actions/**` to
+  the repo's `handover_paths`.
+- Whether GitHub lets a token without the Workflows permission merge a change to a workflow is not
+  documented. If it refuses one of Dependabot's updates, merge that one on GitHub.
 
 ## Develop
 
@@ -132,7 +185,8 @@ A new install applies to the next call in every open conversation: the registere
 relay that hands each call to the current release. Conversations opened before the first
 relay release need one restart, to replace their old server. The tool list is the one exception:
 a conversation keeps the tools of the release it started on, so **new tools appear only in
-conversations started after the install**. A conversation started before `gh` was retired still
+conversations started after the install**. (`pr_merge` comes and goes in a conversation whose release
+has it.) A conversation started before `gh` was retired still
 lists it; each call refuses and names the tool that replaces the command.
 
 Permission rules that name `pr` or `issue` (in Claude Code `mcp__git-gate__pr`, in Antigravity
@@ -173,16 +227,20 @@ write = []                                   # write grants
 repo = "PineappleEmperor/ha-skills"
 write = ["PineappleEmperor/release-flow", "PineappleEmperor/ha-integration-ci"]
 read = ["@ha-reads"]
+merge = ["PineappleEmperor/release-flow"]    # repos it may merge pull requests in; needs write too
 
 [repos."PineappleEmperor/pineapple-core"]    # per-repo options; access is set per session
 handover_paths = []                          # paths added to the default handover paths
 push_deploys = true
+no_ci = false                                # true: pull requests there may merge without checks
 ```
 
 - A session's access to a repo is the strongest of its grants: its own `repo` and `write` grants
   write, `read` grants read. Groups may hold other groups, and a group may hold a session's own repo:
   one `pineapple` group of every site, read by each site's session, gives each write to its own repo
   and read to the rest. Naming the same repo in both `read` and `write` of one session is an error.
+- `merge` names repos one by one, never `@groups`, and gives no access by itself. An entry the session
+  cannot write is a warning, and merging stays off there.
 - `repo` may be left out for a session that only gets grants.
 - Session folders must be absolute and stay clear of `~/.config/git-gate`,
   `~/.local/state/git-gate` and `/opt/git-gate`. A folder that does not exist is only a warning
@@ -203,7 +261,9 @@ Run it in your own terminal; the gate has no tool for it.
 gitgaterules check [FILE]          # every problem, with line numbers; or "OK: N sessions, M repos"
 gitgaterules show                  # each session's repos, read or write, groups expanded
 gitgaterules grant <folder> read|write <repo|@group>
-gitgaterules revoke <folder> <repo|@group>
+gitgaterules revoke <folder> <repo|@group>         # its merge entry too
+gitgaterules grant|revoke <folder> merge <repo>
+gitgaterules no-ci <repo> on|off
 gitgaterules add-session <folder> [--repo <owner/name>]
 gitgaterules remove-session <folder>
 gitgaterules group <name> add|remove <repo|@group>
@@ -240,7 +300,9 @@ delete old ones yourself.
    every session folder, such as in your home folder, reaches nothing.
 
 Releases from before session rules refuse every call while `rules.toml` is v2. To roll back to one,
-restore the v1 backup first.
+restore the v1 backup first. Releases from before merging refuse every call while the file holds `merge`
+or `no_ci`: before rolling back to one, revoke each merge entry and set `no-ci` off, which removes the
+keys.
 
 ## Repo setup
 
@@ -334,6 +396,8 @@ call's line:
   call refused before the rules were read.
 - `polls` and `waited_s`, only on `checks` and `run` lines that reached GitHub: how many times the call asked GitHub
   for the state, and the seconds it slept between those polls.
+- `merge`, only on `pr_merge` lines that reached GitHub's answer: `merged`, `enqueued`, `pending` or
+  `unknown`, with `merge_sha`, the merged commit, when it is `merged`.
 
 A `gitgatepush` line has `time`, `tool` (`gitgatepush`), `id`, `repo`, `branch`, `sha` and `outcome`
 (`pushed` or `failed`). When `gitgatesetup` pushes a kept first `main`, that push is logged the same way with `tool`

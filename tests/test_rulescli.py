@@ -362,6 +362,106 @@ def test_a_symlinked_rules_file_is_written_through(cfg, tmp_path):
     assert len(list(real.parent.glob("rules.toml.bak-*"))) == 1
 
 
+# --- merging -----------------------------------------------------------------------------------
+
+
+def entry(cfg, name: str) -> dict:
+    """The session table of folder `name` as the file holds it."""
+    return tomllib.loads((cfg / "rules.toml").read_text())["sessions"][f"{cfg.parent}/{name}"]
+
+
+def test_grant_merge_adds_only_the_merge_entry(cfg, tmp_path):
+    write(cfg, PINEAPPLE)
+    code, out = run("grant", f"{tmp_path}/skills", "merge", "me/flow")
+    assert code == 0, out
+    assert entry(cfg, "skills") == {
+        "repo": "me/skills", "write": ["me/flow"], "read": ["@reads"], "merge": ["me/flow"],
+    }  # fmt: skip
+    assert load_rules(cfg).scoped(f"{tmp_path}/skills").may_merge("me/flow")
+    assert "on again" not in out
+
+
+def test_grant_merge_refuses_a_group(cfg, tmp_path):
+    before = write(cfg, PINEAPPLE).read_text()
+    code, out = run("grant", f"{tmp_path}/core", "merge", "@pineapple")
+    assert code == 1 and "@pineapple" in out
+    assert (cfg / "rules.toml").read_text() == before
+
+
+def test_grant_merge_without_write_warns(cfg, tmp_path):
+    write(cfg, PINEAPPLE)
+    code, out = run("grant", f"{tmp_path}/core", "merge", "up/core")
+    assert code == 0 and "merging stays off" in out
+
+
+def test_revoke_merge_removes_only_the_entry_and_the_empty_key(cfg, tmp_path):
+    write(cfg, PINEAPPLE)
+    run("grant", f"{tmp_path}/skills", "merge", "me/flow")
+    run("grant", f"{tmp_path}/skills", "merge", "me/skills")
+    assert run("revoke", f"{tmp_path}/skills", "merge", "ME/flow")[0] == 0
+    assert entry(cfg, "skills")["merge"] == ["me/skills"]
+    assert run("revoke", f"{tmp_path}/skills", "merge", "me/skills")[0] == 0
+    assert entry(cfg, "skills") == {"repo": "me/skills", "write": ["me/flow"], "read": ["@reads"]}
+    code, out = run("revoke", f"{tmp_path}/skills", "merge", "me/skills")
+    assert code == 1 and "not granted" in out
+
+
+@pytest.mark.parametrize("argv", [("revoke", "me/flow"), ("grant", "read", "me/flow")])
+def test_taking_write_away_takes_merging_too(cfg, tmp_path, argv):
+    write(cfg, PINEAPPLE)
+    run("grant", f"{tmp_path}/skills", "merge", "me/flow")
+    assert run(argv[0], f"{tmp_path}/skills", *argv[1:])[0] == 0
+    assert "merge" not in entry(cfg, "skills")
+
+
+@pytest.mark.parametrize("argv", [("grant", "{tmp}/core", "write", "me/x"), ("group", "pineapple", "add", "me/x")])
+def test_an_edit_that_revives_a_leftover_entry_says_so(cfg, tmp_path, argv):
+    write(
+        cfg,
+        '[groups]\npineapple = []\n[sessions."{tmp}/core"]\nwrite = ["@pineapple"]\nmerge = ["me/x"]\n',
+    )
+    code, out = run(*(a.replace("{tmp}", str(tmp_path)) for a in argv))
+    assert code == 0 and "merging is on again" in out and "me/x" in out
+    assert load_rules(cfg).scoped(f"{tmp_path}/core").may_merge("me/x")
+
+
+def test_no_ci_on_and_off(cfg, tmp_path):
+    write(cfg, PINEAPPLE)
+    code, out = run("no-ci", "me/core", "on")
+    assert code == 0 and "no CI on this repo" in out
+    assert load_rules(cfg).scoped(f"{tmp_path}/core").repo("me/core").no_ci is True
+    for command in (("check",), ("show",), ("grant", f"{tmp_path}/core", "read", "up/y")):
+        assert "no CI on this repo" in run(*command)[1], command
+    assert run("no-ci", "Me/Core", "off")[0] == 0
+    assert "repos" not in tomllib.loads((cfg / "rules.toml").read_text())
+
+
+def test_no_ci_off_keeps_the_repos_other_options(cfg):
+    write(cfg, PINEAPPLE + '[repos."Me/Core"]\npush_deploys = true\nno_ci = true\n')
+    assert run("no-ci", "me/core", "off")[0] == 0
+    assert tomllib.loads((cfg / "rules.toml").read_text())["repos"] == {"Me/Core": {"push_deploys": True}}
+
+
+@pytest.mark.parametrize("argv", [("no-ci",), ("no-ci", "me/core"), ("no-ci", "me/core", "maybe")])
+def test_no_ci_usage(cfg, argv):
+    write(cfg, PINEAPPLE)
+    assert run(*argv)[0] == 2
+
+
+def test_no_ci_needs_a_repo_name(cfg):
+    write(cfg, PINEAPPLE)
+    code, out = run("no-ci", "@pineapple", "on")
+    assert code == 1 and "@pineapple" in out
+
+
+def test_show_marks_the_repos_a_session_may_merge_in(cfg, tmp_path):
+    write(cfg, PINEAPPLE)
+    run("grant", f"{tmp_path}/skills", "merge", "me/flow")
+    lines = run("show")[1].splitlines()
+    assert "  write  me/flow    write, merge" in lines
+    assert "  write  me/skills  own repo" in lines
+
+
 # --- migrate -----------------------------------------------------------------------------------
 
 
