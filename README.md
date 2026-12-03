@@ -336,8 +336,8 @@ gitgatesetup <id>      # an id from the repo_setup reply; with no id, lists open
 3. It shows one `current → wanted` line per item, then the kept first push of `main`, if the
    request has one, as `gitgatepush` would show it, and asks `Apply? [y/N]` once.
 4. It applies, in order: the repository (created public if absent), description, Issues, topics,
-   dependency graph, the Actions policy if the request has one, the first push of `main` over your
-   own SSH key, and the ruleset. Then it reads every item back.
+   dependency graph, the first push of `main` over your own SSH key, the ruleset, and the Actions
+   policy if the request has one. Then it reads every item back.
 5. It reminds you of each Actions secret the request named, with its link,
    `https://github.com/<repo>/settings/secrets/actions/new`; it cannot read secrets, so you add them
    yourself and they never keep a setup open.
@@ -381,7 +381,7 @@ made by you; the app's name shows only in your security log. Local clone setting
 GitHub blocks `pull_request_target` by default in public repositories that have no Actions event
 policy allowing it. An agent asks for a policy with `policy_file` on `repo_setup`, or alone with
 `actions_policy`, and you apply it with the same `gitgatesetup <id>`. The gate accepts only a policy
-that names its workflow files: enforcement `active`, `conditions.workflow_path.include` listing 1 to
+that names its workflow files: a name without leading or trailing spaces, enforcement `active`, `conditions.workflow_path.include` listing 1 to
 20 files under `.github/workflows/` (`.yml` or `.yaml`, no wildcards, no `~ALL`), an empty
 `exclude`, and one `restrict_action_events` rule with 1 to 20 events. For example:
 
@@ -395,16 +395,21 @@ that names its workflow files: enforcement `active`, `conditions.workflow_path.i
 and shows it as one `Actions policy:` line:
 
 - `absent → "<name>"; allows <events> for <files>`: it is created.
-- `already set`: GitHub's copy has the same events and files, in any order, and no exclusions.
+- `already set`: GitHub's copy has the same events and files, in any order, no exclusions, and
+  nothing else the gate does not set.
 - `"<name>" (id <n>) differs → replace it.`: the line shows the events and files before and after,
   a changed enforcement, and a `removes:` line naming anything the replacement drops, such as another
-  rule, an event, a file or an exclusion. A copy in a shape it cannot read is replaced whole.
-- `<n> policies named "<name>" (ids ...); remove the extras on GitHub`: nothing is sent for it.
+  rule, another condition or parameter, an event, a file or an exclusion. A copy in a shape it cannot
+  read is replaced whole.
+- `<n> policies named "<name>" (ids ...); remove the extras on GitHub`, or `"<name>" has no usable
+  id on GitHub; check it there`: nothing is sent for it.
 - `unreadable by the setup app (<status>); the app may lack a permission`: GitHub refused the read
   with 403 or 404. Nothing is sent for it, so a second policy of the same name is never made.
+- `created; GitHub does not list it yet. Re-run in a moment`: shown when reading back, right after
+  the policy was created.
 
-In the last two cases the other items still apply and the setup stays open. `gitgatesetup` never
-deletes a policy.
+In these last cases the other items still apply and the setup stays open. The policy is applied
+last, so a refusal never holds back `main` or the ruleset. `gitgatesetup` never deletes a policy.
 
 A setup from `actions_policy` holds the policy and nothing else. It shows only the `repository` and
 `Actions policy` lines and never creates a repository: if the repository is absent, the run says

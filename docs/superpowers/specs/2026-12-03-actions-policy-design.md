@@ -96,8 +96,10 @@ Records written before this change have no `policy` key and parse as full record
   the run says `<repo> does not exist or the setup app cannot see it; this setup sets only an Actions
   policy.` The outcome is `open`, and nothing is applied.
 - A policy-only survey has two items: `repository: already set` and `Actions policy`.
-- In a full setup, the policy item comes after the dependency graph and before `main` and the ruleset.
-  It does not wait for `main`: the policy names workflow files, which need not exist yet.
+- In a full setup, the policy item comes last, after `main` and the ruleset, because applying stops
+  at the first refusal and a refused policy must not hold them back (changed after the final review;
+  the first draft put it after the dependency graph). It does not wait for `main`: the policy names
+  workflow files, which need not exist yet.
 - The REST endpoints (https://docs.github.com/en/rest/actions/policies): list `GET
   /repos/{repo}/actions/policies` answers `{"total_count": n, "policies": [...]}`, paged with
   `per_page` (at most 100) and `page`; `has_parents` defaults to true. Each policy has `id`, `name`,
@@ -153,7 +155,7 @@ These were settled by the designer, not asked of the user:
 - Comparing as sets, and treating an absent `exclude` as empty.
 - A `removes:` part on the replace line.
 - A refused read leaves the item unapplied and the setup open, and does not end the run.
-- In a full setup the policy goes after the dependency graph and does not wait for `main`.
+- In a full setup the policy goes last and does not wait for `main`.
 
 ## Left to the builder
 

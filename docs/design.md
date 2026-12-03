@@ -42,7 +42,8 @@ sandbox.
 | `push(repo, branch)` | Pushes the branch to the explicit URL. | Repo allowlist; never a protected branch; fast-forward only; refuses commits touching `.github/workflows/` with a handover message; no tags; no force. |
 | `prune(repo, branch)` | Deletes a remote branch. | PR merged or closed; branch not protected. |
 | `gh(repo, args)` | Runs the real `gh` with `-R <repo>` forced and the gate's own `GH_CONFIG_DIR`. | Subcommand allowlist (includes `run watch`); `gh api` GET-only or excluded. |
-| `repo_setup(repo, description, topics, ruleset_file, bundle?, secrets?)` | Validates and stores a setup request; answers with `gitgatesetup <id>`. | Write access to the repo; never calls GitHub. |
+| `repo_setup(repo, description, topics, ruleset_file, bundle?, secrets?, policy_file?)` | Validates and stores a setup request; answers with `gitgatesetup <id>`. | Write access to the repo; never calls GitHub. |
+| `actions_policy(repo, policy_file)` | Validates and stores a policy-only setup request; answers with `gitgatesetup <id>`. | Write access to the repo; never calls GitHub. |
 
 Force-push, tags, and workflow-file commits stay manual: the user pushes over SSH.
 
@@ -97,8 +98,10 @@ Creating a repo and its settings needs administration rights the gate's token do
   (0600) from before sign-in until it has audited. A second run is refused before sign-in with
   `Setup <id> is already running.` Closing a setup removes its lock file.
 - Order, in one run: when the setup holds a first push, `gitgatesetup` applies, behind one `Apply?`:
-  create the repo, description and Issues, topics, dependency graph, Actions policy, push `main`,
-  ruleset. The policy does not wait for `main`: it names workflow files, which need not exist. The ruleset
+  create the repo, description and Issues, topics, dependency graph, push `main`, ruleset, Actions
+  policy. The policy does not wait for `main` (it names workflow files, which need not exist), and it
+  comes last because applying stops at the first refusal: a refused policy never holds back `main`
+  or its ruleset. The ruleset
   goes on after the push lands, so its required checks never refuse it. With `main` already on GitHub
   and no handover, the ruleset applies in that run. Without a first push (or once its handover is
   gone) and with no `main` on GitHub, the ruleset is deferred, the setup stays open, and the user
@@ -132,7 +135,8 @@ Creating a repo and its settings needs administration rights the gate's token do
   The app has no `secrets` permission and cannot read them, so a reminder never keeps a setup open.
 - Actions policies: `repo_setup(..., policy_file=<path>)` adds one to a full setup, and
   `actions_policy(repo, policy_file)` records a policy-only setup. `check_policy` accepts only keys
-  `name`, `enforcement`, `conditions`, `rules`; a one-line name of at most 100 characters;
+  `name`, `enforcement`, `conditions`, `rules`; a one-line name of at most 100 characters that does
+  not start or end with spaces (GitHub may trim it, and a trimmed name would never be found again);
   enforcement `active`; `conditions` holding only `workflow_path`, whose `include` lists 1-20 unique
   `.github/workflows/<file>.yml|.yaml` paths (`<file>` of letters, digits, `.`, `_`, `-`, no `..`) and
   whose `exclude` is `[]`; and exactly one `restrict_action_events` rule whose parameters hold only
@@ -142,11 +146,15 @@ Creating a repo and its settings needs administration rights the gate's token do
 - Finding a policy: `GET /repos/{repo}/actions/policies?has_parents=false`, all pages, entries whose
   `name` equals the request's; `source_type` is not checked (its value is not documented). In a
   repository created in the same run the list is not read. None: POST. More than one: no apply, the
-  line names the ids, the setup stays open. One: read in full; it matches when name and enforcement
-  are equal, it has one rule, `restrict_action_events`, whose events equal the request's as a set,
-  `include` equals the request's as a set, and `exclude` is empty or absent. Otherwise a PUT of the
-  full body, with a `removes:` line for other rules, events, files and exclusions it drops. A copy
-  whose shape cannot be read is replaced whole. A 403 or 404 on either read leaves the item
+  line names the ids, the setup stays open. A match without an integer id: no apply (`has no usable
+  id on GitHub; check it there`). None again in the read-back of a run that has just created it:
+  `created; GitHub does not list it yet. Re-run in a moment`, with no second POST. One: read in full;
+  it matches when name and enforcement are equal, it has one rule, `restrict_action_events`, whose
+  events equal the request's as a set, `include` equals the request's as a set, `exclude` is empty,
+  absent or null, and nothing else is set: no other condition, `workflow_path` key, rule key or
+  parameter. Top-level keys GitHub adds (`id`, `source_type`, ...) are ignored. Otherwise a PUT of the
+  full body, with a `removes:` line for other rules, the parts the gate never sets, events, files and
+  exclusions it drops. A copy whose shape cannot be read is replaced whole. A 403 or 404 on either read leaves the item
   unapplied (`unreadable by the setup app (<status>); the app may lack a permission`), the other
   items go ahead and the setup stays open; a POST without the list could make a second policy of the
   same name. Nothing deletes a policy.
@@ -156,7 +164,7 @@ Creating a repo and its settings needs administration rights the gate's token do
 - No suspension: suspending an installation needs the app's JWT (private key), which is never kept;
   revocation is the control.
 - A run: login, owner check, plan (`current → wanted`), `Apply? [y/N]`, apply (repository,
-  description, Issues, topics, dependency graph, Actions policy, push `main`, ruleset), verify by reading back. The
+  description, Issues, topics, dependency graph, push `main`, ruleset, Actions policy), verify by reading back. The
   setup closes only when all of it verified. Exit 0 closed, 1 open, interrupted or refused, 2 usage.
   Each run writes one `audit.log` line (id, repo, outcome, revoked) and never the token. Outcomes:
   `closed`, `open`, `declined`, `interrupted` (stopped after applying had started: the run prints
