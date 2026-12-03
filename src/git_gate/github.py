@@ -675,6 +675,20 @@ class GitHub:
     def update_ruleset(self, repo: str, id: int, body: dict) -> None:
         self._request("PUT", f"repos/{repo}/rulesets/{int(id)}", body)
 
+    def policies(self, repo: str) -> list[dict]:
+        """The repository's own Actions policies, none from higher levels."""
+        found = self._pages(f"repos/{repo}/actions/policies?has_parents=false", "policies")
+        return [p for p in found if isinstance(p, dict)]
+
+    def policy(self, repo: str, id: int) -> dict:
+        return self._request("GET", f"repos/{repo}/actions/policies/{int(id)}")
+
+    def create_policy(self, repo: str, body: dict) -> int:
+        return self._request("POST", f"repos/{repo}/actions/policies", body)["id"]
+
+    def update_policy(self, repo: str, id: int, body: dict) -> None:
+        self._request("PUT", f"repos/{repo}/actions/policies/{int(id)}", body)
+
     def branch_rule_rulesets(self, repo: str, branch: str) -> list[dict]:
         """The required_status_checks rules that apply to `branch`, from every ruleset, each naming
         its ruleset_id and ruleset_source_type; [] when there are none."""

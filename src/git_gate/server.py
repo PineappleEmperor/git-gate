@@ -136,8 +136,9 @@ Pushing:
 Writing to GitHub, one typed tool each: pr_write, issue_write, triage (labels, assignees, reviewers),
 label, and workflow_run (rerun or cancel, never on the default or a protected branch). Titles and bodies
 are checked; a body goes in a file: write it first, then pass `body_file`.
-Repository settings (create, description, topics, Issues, ruleset, first push of main, Actions secret
-reminders): repo_setup, then hand the user `gitgatesetup <id>`.
+Repository settings (create, description, topics, Issues, ruleset, Actions policy, first push of main,
+Actions secret reminders): repo_setup; an Actions policy alone on an existing repository: actions_policy.
+Then hand the user `gitgatesetup <id>`.
 
 Files you hand the gate (regular files, inside a workspace, which with sessions is the session's folder;
 <dir>/.tmp/ is the place for them, where <dir> is that folder or a Claude Code worktree in it,
@@ -466,7 +467,7 @@ def build(
     @server.tool(meta=ALWAYS_ASK)
     async def repo_setup(
         repo: str, description: str, topics: list[str], ruleset_file: str,
-        bundle: str | None = None, secrets: list[str] | None = None,
+        bundle: str | None = None, secrets: list[str] | None = None, policy_file: str | None = None,
     ) -> str:  # fmt: skip
         """Ask for a repository's GitHub settings: create it if needed, description, topics, Issues, ruleset.
 
@@ -484,9 +485,24 @@ def build(
         - secrets: optional names of Actions secrets the user must add, 1 to 10 unique names of letters,
           digits and underscores (not starting with GITHUB_); only the names, never values. The user is
           reminded of them.
+        - policy_file: optional absolute path of a *.json Actions policy, as actions_policy takes it.
         """
         return await run("repo_setup", repo=repo, description=description, topics=topics,
-                         ruleset_file=ruleset_file, bundle=bundle, secrets=secrets)  # fmt: skip
+                         ruleset_file=ruleset_file, bundle=bundle, secrets=secrets,
+                         policy_file=policy_file)  # fmt: skip
+
+    @server.tool(meta=ALWAYS_ASK)
+    async def actions_policy(repo: str, policy_file: str) -> str:
+        """Ask for a GitHub Actions policy on an existing repository, alone.
+
+        Nothing is applied by this call. It is recorded, and the answer is a command `gitgatesetup <id>`
+        that you must hand the user to run in their own terminal; do not retry or work around it. The
+        repository must exist; this never creates one.
+        - policy_file: absolute path of a *.json Actions policy you wrote, in a workspace and outside dot
+          directories below <dir> (except .tmp): name, enforcement "active", conditions.workflow_path with
+          explicit .github/workflows/ files in include and exclude [], and one restrict_action_events rule.
+        """
+        return await run("actions_policy", repo=repo, policy_file=policy_file)
 
     hidden.attach(server)
     return server

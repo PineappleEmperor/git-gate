@@ -21,7 +21,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 
 TOOLS = {
     "clone", "fetch", "push", "prune", "pr_read", "pr_write", "issue_read", "issue_write", "triage",
-    "workflow_run", "label", "checks", "run", "runs", "release", "file", "api_get", "repo_setup",
+    "workflow_run", "label", "checks", "run", "runs", "release", "file", "api_get", "repo_setup", "actions_policy",
 }  # fmt: skip
 READ_ONLY = {"pr_read", "issue_read", "checks", "run", "runs", "release", "file", "api_get"}
 
@@ -51,11 +51,12 @@ def test_read_tools_carry_the_read_only_hint(env):
             assert "readOnlyHint" not in tool.get("annotations", {}), name
 
 
-def test_repo_setup_alone_asks_for_the_user_on_every_call(env):
+def test_repo_setup_and_actions_policy_alone_ask_for_the_user_on_every_call(env):
     """Claude Code prompts on every call to a tool with this _meta key, in every permission mode."""
     answer = _over_stdio(build(env.gate), {"method": "tools/list", "params": {}})
     metas = {t["name"]: t.get("_meta") for t in answer["result"]["tools"]}
     assert metas.pop("repo_setup") == {"anthropic/requiresUserInteraction": True}
+    assert metas.pop("actions_policy") == {"anthropic/requiresUserInteraction": True}
     assert not [name for name, meta in metas.items() if meta and "anthropic/requiresUserInteraction" in meta]
 
 
@@ -95,6 +96,11 @@ def test_pr_merge_reaches_the_gate(env):
     arguments = {"repo": "me/app", "number": 7, "sha": "a" * 40, "title": "feat: x"}
     with pytest.raises(ToolError, match="Merging is the user's in this repo"):
         anyio.run(merging(env).call_tool, "pr_merge", arguments)
+
+
+def test_instructions_name_actions_policy():
+    text = " ".join(INSTRUCTIONS.split())
+    assert "an Actions policy alone on an existing repository: actions_policy" in text
 
 
 def test_the_instructions_are_true_with_and_without_merging():

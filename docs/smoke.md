@@ -325,6 +325,52 @@ Expect: (a) yes, (b) yes, (c) refused. Any other answer needs a code change befo
 
 9. User: delete `<scratch>` on GitHub yourself (Settings, Danger Zone).
 
+## 12a. Actions policy (`actions_policy` and `gitgatesetup`)
+
+Run it before §12 step 9, on `<scratch>`, which the session may write to. The workspace holds
+`<abs>/.tmp/policy.json`:
+
+```json
+{"name": "Allow pull_request_target for PR checks", "enforcement": "active",
+ "conditions": {"workflow_path": {"include": [".github/workflows/pr-checks.yml", ".github/workflows/lint-pr.yml"], "exclude": []}},
+ "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}]}
+```
+
+`<abs>/.tmp/policy-more.json` is the same with `"workflow_dispatch"` added to `allowed_events`.
+
+1. Agent: `actions_policy(<scratch>, "<abs>/.tmp/policy.json")`. User: run `gitgatesetup <id>`.
+
+Expect: Claude Code asks before the call. The plan shows `  repository: already set` and
+`  Actions policy: absent → "Allow pull_request_target for PR checks"; allows pull_request_target for
+.github/workflows/pr-checks.yml, .github/workflows/lint-pr.yml`, then `Apply?`, then
+`Done. Setup <id> is closed.` Exit status is 0. If the line says `unreadable by the setup app (403)`
+instead, record the status and stop: the app's permissions then need a decision.
+
+2. User: find the policy in the repository's settings on GitHub.
+
+Expect: one policy of that name, allowing `pull_request_target` for the two files. Record where
+GitHub shows it. The gate token cannot read policies, so step 4's `already set` is the check that
+GitHub's copy compares equal to the request.
+
+3. Agent: `actions_policy(<scratch>, "<abs>/.tmp/policy-more.json")`. User: run its id.
+
+Expect: `  Actions policy: "Allow pull_request_target for PR checks" (id <n>) differs → replace it.
+allows pull_request_target for ... → allows pull_request_target, workflow_dispatch for ...`, no
+`removes:` line, and a closed setup.
+
+4. Agent: `actions_policy(<scratch>, "<abs>/.tmp/policy.json")` again. User: run its id, then run
+   the same id once more.
+
+Expect: the first run shows `removes: event "workflow_dispatch"` and closes. The second prints
+`No open setup <id>.` A new request for the same file lists `Actions policy: already set`, asks no
+`Apply?` and closes.
+
+5. Agent: `actions_policy(<scratch>-absent, "<abs>/.tmp/policy.json")` for a name that does not
+   exist (add it to the session first). User: run its id.
+
+Expect: `  repository: absent (or not visible to the setup app); this setup sets only an Actions
+policy and does not create a repository`, no `Apply?`, exit status 1, and no repository created.
+
 ## 13. Merging (`pr_merge`)
 
 Run in a private repo with CI, `<repo>`, whose session folder is `<folder>`. The token needs Commit

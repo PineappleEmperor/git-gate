@@ -49,13 +49,28 @@ RULESET = {
         },
     ],
 }
-WRITES = {"create_user_repo", "edit_repo", "set_topics", "enable_dependency_graph", "create_ruleset", "update_ruleset"}
+WRITES = {
+    "create_user_repo", "edit_repo", "set_topics", "enable_dependency_graph", "create_ruleset", "update_ruleset",
+    "create_policy", "update_policy",
+}  # fmt: skip
+POLICY_NAME = "Allow pull_request_target for PR checks"
+PATHS = [".github/workflows/pr-checks.yml", ".github/workflows/lint-pr.yml"]
+POLICY = {
+    "name": POLICY_NAME,
+    "enforcement": "active",
+    "conditions": {"workflow_path": {"include": PATHS, "exclude": []}},
+    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}],
+}
+ALLOWS = f"allows pull_request_target for {', '.join(PATHS)}"
 
 
 class FakeGitHub:
     """Stands in for GitHub: keeps a live repository that the writes change, records every call."""
 
-    def __init__(self, *, login="me", repo=None, topics=(), graph=False, branch=True, rulesets=(), checks=()):
+    def __init__(
+        self, *, login="me", repo=None, topics=(), graph=False, branch=True, rulesets=(), checks=(), policies=()
+    ):
+        self.live_policies = [copy.deepcopy(p) for p in policies]
         self.login = login
         self.live = repo
         self.live_topics = list(topics)
@@ -146,6 +161,28 @@ class FakeGitHub:
         own = [{"type": "required_status_checks", "ruleset_source_type": "Repository", "ruleset_source": REPO,
                 "ruleset_id": r["id"]} for r in self.live_rulesets]  # fmt: skip
         return own + self.checks
+
+    def policies(self, repo):
+        self._call("policies", repo)
+        return [{k: p.get(k) for k in ("id", "name", "source_type")} for p in self.live_policies]
+
+    def policy(self, repo, id):
+        self._call("policy", repo, id)
+        return copy.deepcopy(next(p for p in self.live_policies if p["id"] == id))
+
+    def create_policy(self, repo, body):
+        self._call("create_policy", repo, body)
+        self.live_policies.append(live_policy(body, 60))
+        return 60
+
+    def update_policy(self, repo, id, body):
+        self._call("update_policy", repo, id, body)
+        self.live_policies = [live_policy(body, id) if p["id"] == id else p for p in self.live_policies]
+
+
+def live_policy(body, id):
+    """An Actions policy as GitHub answers it: the body plus keys GitHub adds."""
+    return copy.deepcopy(body) | {"id": id, "source_type": "Repository", "created_at": "2026-12-03T00:00:00Z"}
 
 
 def live_ruleset(body, id, source_type="Repository"):
@@ -413,6 +450,286 @@ def test_a_same_name_ruleset_from_elsewhere_is_not_replaced(setups):
     assert code == 0, out
     assert gh.writes() == [("create_ruleset", REPO, RULESET)]
     assert 'ruleset: absent → "Protect main"' in out
+
+
+# --- the Actions policy ------------------------------------------------------------------------------
+
+
+def test_a_fresh_repo_gets_its_policy(setups, dirs):
+    create(setups, policy=POLICY)
+    gh = FakeGitHub(repo=None)
+    code, out = run(["1"], gh)
+    assert f'  Actions policy: absent → "{POLICY_NAME}"; {ALLOWS}' in out
+    assert out.index("  ruleset:") < out.index("  Actions policy:")  # last: a refused policy blocks nothing else
+    names = [c[0] for c in gh.calls]
+    assert names.index("create_user_repo") < names.index("policies")  # not read before the repository exists
+    assert ("create_policy", REPO, POLICY) in gh.writes()
+    assert code == 1  # the ruleset waits for main, as before
+    assert "Actions policy" not in out.split("Not done yet:")[1]
+
+
+def test_a_policy_github_reorders_is_already_set(setups):
+    wanted = copy.deepcopy(POLICY)
+    wanted["rules"][0]["parameters"]["allowed_events"] = ["pull_request_target", "workflow_dispatch"]
+    create(setups, policy=wanted)
+    live = copy.deepcopy(wanted)
+    live["rules"][0]["parameters"]["allowed_events"].reverse()
+    live["conditions"]["workflow_path"] = {"include": list(reversed(PATHS))}  # no exclude key
+    gh = all_set(policies=[live_policy(live, 9)])
+    code, out = run(["1"], gh, answer="")
+    assert code == 0, out
+    assert "Actions policy: already set" in out
+    assert gh.writes() == []
+    assert "Done. Setup 1 is closed." in out
+
+
+def test_a_differing_policy_is_replaced_and_shows_what_it_removes(setups):
+    create(setups, policy=POLICY)
+    live = copy.deepcopy(POLICY)
+    live["rules"][0]["parameters"]["allowed_events"].append("workflow_dispatch")
+    live["rules"].append({"type": "restrict_actions_actors", "parameters": {"allowed_actors": []}})
+    live["conditions"]["workflow_path"] = {
+        "include": [*PATHS, ".github/workflows/release.yml"], "exclude": [".github/workflows/old.yml"]
+    }  # fmt: skip
+    gh = all_set(policies=[live_policy(live, 9)])
+    code, out = run(["1"], gh)
+    assert code == 0, out
+    assert f'  Actions policy: "{POLICY_NAME}" (id 9) differs → replace it. allows ' in out
+    assert f"→ {ALLOWS}" in out
+    removes = next(line for line in out.splitlines() if "removes:" in line)
+    for part in ("restrict_actions_actors", 'event "workflow_dispatch"', 'workflow ".github/workflows/release.yml"',
+                 'excluded ".github/workflows/old.yml"'):  # fmt: skip
+        assert part in removes, part
+    assert gh.writes() == [("update_policy", REPO, 9, POLICY)]
+    assert "Done. Setup 1 is closed." in out
+
+
+def test_replacing_without_dropping_anything_has_no_policy_removes_line(setups):
+    create(setups, policy=POLICY)
+    gh = all_set(policies=[live_policy(POLICY | {"enforcement": "disabled"}, 9)])
+    code, out = run(["1"], gh, answer="n\n")
+    assert "    enforcement: disabled → active" in out
+    assert "removes:" not in out
+
+
+def test_a_live_policy_of_an_odd_shape_is_unreadable_and_replaced(setups):
+    create(setups, policy=POLICY)
+    gh = all_set(policies=[live_policy(POLICY | {"rules": "odd"}, 9)])
+    code, out = run(["1"], gh)
+    assert code == 0, out
+    assert f'  Actions policy: "{POLICY_NAME}" (id 9) differs → replace it. unreadable → {ALLOWS}' in out
+    assert "GitHub's copy has an unexpected shape; it is replaced whole." in out
+    assert gh.writes() == [("update_policy", REPO, 9, POLICY)]
+
+
+def test_two_policies_of_the_same_name_are_left_and_the_setup_stays_open(setups, dirs):
+    create(setups, policy=POLICY)
+    gh = all_set(topics=(), policies=[live_policy(POLICY, 4), live_policy(POLICY, 5)])
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert f'  Actions policy: 2 policies named "{POLICY_NAME}" (ids 4, 5); remove the extras on GitHub' in out
+    assert gh.writes() == [("set_topics", REPO, TOPICS)]  # the other items still apply
+    setups.get(1)
+    assert audit_lines(dirs)[-1]["outcome"] == "open"
+
+
+@pytest.mark.parametrize(("name", "status"), [("policies", 403), ("policies", 404), ("policy", 403)])
+def test_a_refused_policy_read_leaves_the_rest_to_apply(setups, dirs, name, status):
+    create(setups, policy=POLICY)
+    gh = all_set(topics=(), policies=[live_policy(POLICY | {"enforcement": "disabled"}, 9)])
+    gh.fail[name] = GitHubError(f"GitHub GET returned {status}: Resource not accessible by integration", status, {})
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert f"  Actions policy: unreadable by the setup app ({status}); the app may lack a permission" in out
+    assert gh.writes() == [("set_topics", REPO, TOPICS)]
+    setups.get(1)
+    assert audit_lines(dirs)[-1]["outcome"] == "open"
+
+
+def test_another_policy_read_error_ends_the_run(setups, dirs):
+    create(setups, policy=POLICY)
+    gh = all_set(topics=())
+    gh.fail["policies"] = GitHubError("GitHub GET returned 500: boom", 500, {})
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert gh.writes() == []
+    assert "500" in out
+    assert audit_lines(dirs)[-1]["outcome"] == "refused"
+
+
+def test_a_refused_policy_write_names_the_install_page(setups, dirs):
+    create(setups, policy=POLICY)
+    gh = all_set()
+    gh.fail["create_policy"] = GitHubError("GitHub POST returned 403: nope", 403, {})
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert "GitHub refused Actions policy (403)" in out
+    assert f"https://github.com/apps/{SLUG}/installations/new" in out
+    setups.get(1)
+
+
+def test_a_setup_without_a_policy_reads_no_policies(setups):
+    create(setups)
+    gh = all_set()
+    code, out = run(["1"], gh, answer="")
+    assert code == 0, out
+    assert not [c for c in gh.calls if c[0] in ("policies", "policy")]
+    assert "Actions policy" not in out
+
+
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        (lambda p: p["conditions"].update(repository_name={"include": ["x"]}), 'condition "repository_name"'),
+        (lambda p: p["conditions"]["workflow_path"].update(other=["x"]), 'workflow_path key "other"'),
+        (lambda p: p["rules"][0]["parameters"].update(other=1), 'parameter "other"'),
+        (lambda p: p["rules"][0].update(extra=1), 'rule key "extra"'),
+        (lambda p: p["rules"].append(copy.deepcopy(p["rules"][0])), "a second restrict_action_events rule"),
+    ],
+    ids=["condition", "workflow_path key", "parameter", "rule key", "second rule"],
+)
+def test_parts_the_gate_does_not_set_are_a_difference_and_named(setups, change, named):
+    create(setups, policy=POLICY)
+    live = copy.deepcopy(POLICY)
+    change(live)
+    gh = all_set(policies=[live_policy(live, 9)])
+    code, out = run(["1"], gh)
+    assert code == 0, out
+    assert f'  Actions policy: "{POLICY_NAME}" (id 9) differs → replace it.' in out
+    assert named in next(line for line in out.splitlines() if "removes:" in line)
+    assert gh.writes() == [("update_policy", REPO, 9, POLICY)]
+
+
+def test_a_policy_with_null_lists_from_github_still_matches(setups):
+    create(setups, policy=POLICY)
+    live = copy.deepcopy(POLICY)
+    live["conditions"]["workflow_path"]["exclude"] = None
+    gh = all_set(policies=[live_policy(live, 9)])
+    code, out = run(["1"], gh, answer="")
+    assert code == 0, out
+    assert "  Actions policy: already set" in out
+
+
+def test_a_same_name_policy_without_a_usable_id_is_not_posted_again(setups):
+    create(setups, policy=POLICY)
+    gh = all_set(policies=[live_policy(POLICY, "9")])
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert f'  Actions policy: "{POLICY_NAME}" has no usable id on GitHub; check it there' in out
+    assert gh.writes() == []
+
+
+def test_a_created_policy_github_does_not_list_yet_says_rerun_in_a_moment(setups):
+    create(setups, policy=POLICY)
+
+    class Lagging(FakeGitHub):
+        def policies(self, repo):
+            listed = super().policies(repo)
+            return [] if ("create_policy", REPO, POLICY) in self.calls else listed
+
+    gh = Lagging(repo=live_repo(), topics=TOPICS, graph=True, rulesets=[live_ruleset(RULESET, 9)])
+    code, out = run(["1"], gh)
+    assert code == 1
+    left = out.split("Not done yet:")[1]
+    assert "  Actions policy: created; GitHub does not list it yet. Re-run in a moment: gitgatesetup 1" in left
+    assert [c for c in gh.writes() if c[0] == "create_policy"] == [("create_policy", REPO, POLICY)]
+
+
+def test_an_unreadable_policy_does_not_hold_back_the_description_or_the_ruleset(setups):
+    create(setups, policy=POLICY)
+    gh = all_set(repo=live_repo(description="old"), rulesets=[])
+    gh.fail["policies"] = GitHubError("GitHub GET returned 403: Resource not accessible by integration", 403, {})
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert gh.writes() == [("edit_repo", REPO, DESCRIPTION, None), ("create_ruleset", REPO, RULESET)]
+    assert "  Actions policy: unreadable by the setup app (403)" in out.split("Not done yet:")[1]
+
+
+def test_a_refused_policy_create_comes_after_the_first_push_and_the_ruleset(setups):
+    create(setups, policy=POLICY, handover=7)
+    gh = all_set(rulesets=[], branch=False)
+    gh.fail["create_policy"] = GitHubError("GitHub POST returned 422: invalid", 422, {})
+    code, out = run(["1"], gh, kept=FakeKept(gh))
+    assert code == 1
+    names = [c[0] for c in gh.calls if c[0] in WRITES | {"push"}]
+    assert names == ["push", "create_ruleset", "create_policy"]
+
+
+def test_policy_text_from_github_is_cleaned(setups):
+    create(setups, policy=POLICY)
+    live = copy.deepcopy(POLICY)
+    live["rules"][0]["parameters"]["allowed_events"].append("evil\x1b[31m")
+    gh = all_set(policies=[live_policy(live, 9)])
+    code, out = run(["1"], gh, answer="n\n")
+    assert 'event "evil?[31m"' in out
+    assert "\x1b" not in out
+
+
+# --- a policy-only setup -----------------------------------------------------------------------------
+
+
+def policy_only(setups):
+    return setups.create(REPO, None, (), None, policy=POLICY)
+
+
+NOT_POLICY = {"topics", "dependency_graph_on", "rulesets", "ruleset", "branch", "branch_rule_rulesets"}
+
+
+def test_a_policy_only_setup_sets_just_the_policy(setups, dirs):
+    policy_only(setups)
+    gh = all_set(topics=(), graph=False, rulesets=[])
+    code, out = run(["1"], gh)
+    assert code == 0, out
+    items = [line.strip().split(":")[0] for line in out.split("Apply?")[0].splitlines() if line.startswith("  ")]
+    assert items == ["repository", "Actions policy"]
+    assert "  repository: already set" in out
+    assert f'  Actions policy: absent → "{POLICY_NAME}"; {ALLOWS}' in out
+    assert gh.writes() == [("create_policy", REPO, POLICY)]
+    assert not [c for c in gh.calls if c[0] in NOT_POLICY]
+    assert "Done. Setup 1 is closed." in out
+    assert audit_lines(dirs)[-1]["outcome"] == "closed"
+
+
+def test_a_policy_only_setup_already_in_place_closes_without_asking(setups):
+    policy_only(setups)
+    gh = all_set(policies=[live_policy(POLICY, 9)])
+    code, out = run(["1"], gh, answer="")
+    assert code == 0, out
+    assert "Apply?" not in out
+    assert "  Actions policy: already set" in out
+    assert "Done. Setup 1 is closed." in out
+
+
+def test_a_policy_only_setup_never_creates_the_repository(setups, dirs):
+    policy_only(setups)
+    gh = FakeGitHub(repo=None)
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert "  repository: absent (or not visible to the setup app); this setup sets only an Actions policy" in out
+    assert gh.writes() == []
+    assert "Apply?" not in out
+    assert not [c for c in gh.calls if c[0] in NOT_POLICY | {"policies"}]
+    setups.get(1)
+    assert audit_lines(dirs)[-1]["outcome"] == "open"
+
+
+def test_a_refused_policy_read_on_a_policy_only_setup_stays_open(setups, dirs):
+    policy_only(setups)
+    gh = all_set()
+    gh.fail["policies"] = GitHubError("GitHub GET returned 403: Resource not accessible by integration", 403, {})
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert "  Actions policy: unreadable by the setup app (403); the app may lack a permission" in out
+    assert gh.writes() == []
+    setups.get(1)
+    assert audit_lines(dirs)[-1]["outcome"] == "open"
+
+
+def test_the_listing_names_a_policy_only_setup(setups):
+    policy_only(setups)
+    code, out = run([])
+    assert code == 0
+    assert f'1  me/app  Actions policy "{POLICY_NAME}"' in out
 
 
 def test_decline_applies_nothing(setups, dirs):

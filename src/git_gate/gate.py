@@ -582,7 +582,7 @@ class Gate:
 
     def repo_setup(
         self, rules: Rules, token: str, repo: str, description: str, topics: list[str], ruleset_file: str,
-        bundle: str | None = None, secrets: list[str] | None = None,
+        bundle: str | None = None, secrets: list[str] | None = None, policy_file: str | None = None,
     ) -> str:  # fmt: skip
         """Record a repository's settings for the user to apply with `gitgatesetup <id>`; no GitHub call.
 
@@ -593,27 +593,37 @@ class Gate:
         topic_tuple = setup.check_topics(topics)
         secret_names = setup.check_secrets(secrets)
         ruleset = setup.check_ruleset(read_workspace_file(rules, ruleset_file, "ruleset"), ruleset_file)
+        policy = self._read_policy(rules, policy_file) if policy_file is not None else None
         kept = self._keep_first_push(rules, repo, bundle) if bundle is not None else None
         handover = kept.id if kept else None
         try:
             created = kept.created if kept else None  # a request expires no later than its first push
             request = Setups(self.state, self.clock).create(
-                repo, description, topic_tuple, ruleset, handover=handover, secrets=secret_names, created=created
-            )
+                repo, description, topic_tuple, ruleset, policy=policy, handover=handover, secrets=secret_names,
+                created=created,
+            )  # fmt: skip
         except BaseException:
             if kept:
                 self._discard_first_push(rules, repo, kept)
             raise
-        answer = (
-            f"Setup {request.id} recorded for {repo}. Ask the user to run, in their own terminal:\n\n"
-            f"gitgatesetup {request.id}\n\n"
-            "It signs them in to GitHub in the browser, shows what will change, and applies it. Do not retry."
-        )
+        answer = _setup_answer(repo, request.id)
         if handover is not None:
             answer += f" It includes the first push of main (handover {handover})."
         if secret_names:
             answer += f" It reminds the user to add the Actions secrets: {', '.join(secret_names)}."
         return answer
+
+    def actions_policy(self, rules: Rules, token: str, repo: str, policy_file: str) -> str:
+        """Record an Actions policy alone, for an existing repository, for the user to apply with
+        `gitgatesetup <id>`; no GitHub call."""
+        rules.require_write(repo)
+        policy = self._read_policy(rules, policy_file)
+        request = Setups(self.state, self.clock).create(repo, None, (), None, policy=policy)
+        return _setup_answer(repo, request.id)
+
+    @staticmethod
+    def _read_policy(rules: Rules, policy_file: str) -> dict:
+        return setup.check_policy(read_workspace_file(rules, policy_file, "policy"), policy_file)
 
     def _keep_first_push(self, rules: Rules, repo: str, bundle: str) -> Handover:
         """Keep the bundle's `main` as a handover; the repo may not exist on GitHub, so nothing is synced."""
@@ -712,6 +722,15 @@ class Gate:
         """Retired: conversations started on an older release may still call it, and are told what
         replaces the command. Nothing runs and GitHub is not asked."""
         raise Refused(ghpolicy.retired(args))
+
+
+def _setup_answer(repo: str, id: int) -> str:
+    """What repo_setup and actions_policy answer once a setup is recorded."""
+    return (
+        f"Setup {id} recorded for {repo}. Ask the user to run, in their own terminal:\n\n"
+        f"gitgatesetup {id}\n\n"
+        "It signs them in to GitHub in the browser, shows what will change, and applies it. Do not retry."
+    )
 
 
 def _note(**fields) -> None:
