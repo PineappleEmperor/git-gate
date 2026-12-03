@@ -40,6 +40,8 @@ FIRST = "main"  # the branch a kept first push creates
 HANGUPS = (signal.SIGHUP, signal.SIGTERM)  # end a run as Ctrl-C does
 SWAPPING = {*HANGUPS, signal.SIGINT}  # held back while the hangup handlers go in or come out
 LAPSE = 300  # seconds before a setup's expiry from which its gone handover counts as expired, not pushed
+POLICY = "Actions policy"
+POLICY_UNREADABLE = (403, 404)  # a policy read the setup app is refused: the item is left, the run goes on
 
 
 @dataclass
@@ -418,6 +420,8 @@ def _survey(
     out.items.append(_item("topics", set(topics) == set(s.topics), _names(topics), _names(s.topics),
                            lambda: gh.set_topics(repo, s.topics)))  # fmt: skip
     out.items.append(_graph(gh, repo, graph, accepted))
+    if policy := _policy(gh, s, live):
+        out.items.append(policy)
     first = _first_push(gh, s, live, kept, say, out)
     if first:
         out.items.append(first)
@@ -435,6 +439,116 @@ def _graph(gh: GitHub, repo: str, on: bool | None, accepted: frozenset[str]) -> 
         return Item("dependency graph", SET)
     current = "unknown" if on is None else "disabled"
     return Item("dependency graph", f"{current} → enabled", lambda: gh.enable_dependency_graph(repo))
+
+
+def _policy(gh: GitHub, s: SetupRequest, live: dict | None) -> Item | None:
+    """The Actions policy, found among the repository's own by name; None when the request has none. A
+    read the app is refused leaves the item unapplied: a POST without the list could make a second
+    policy of the same name."""
+    want = s.policy
+    if want is None:
+        return None
+    name, wanted = str(want.get("name")), _allows(want)
+    create = Item(POLICY, f"absent → {_quote(name)}; {wanted}", lambda: gh.create_policy(s.repo, want))
+    if live is None:  # a repository created in this run has no policies
+        return create
+    try:
+        found = [p.get("id") for p in gh.policies(s.repo) if p.get("name") == name]
+        ids = [i for i in found if isinstance(i, int) and not isinstance(i, bool)]
+        if not ids:
+            return create
+        if len(ids) > 1:
+            return Item(POLICY, f"{len(ids)} policies named {_quote(name)} (ids {_names(ids)}); "
+                                "remove the extras on GitHub")  # fmt: skip
+        id = ids[0]
+        have = gh.policy(s.repo, id)
+    except GitHubError as e:
+        if e.status not in POLICY_UNREADABLE:
+            raise
+        return Item(POLICY, f"unreadable by the setup app ({e.status}); the app may lack a permission")
+    head = f"{_quote(name)} (id {id}) differs → replace it."
+    replace = functools.partial(gh.update_policy, s.repo, id, want)
+    if not _policy_readable(have):
+        line = f"{head} unreadable → {wanted}\n    GitHub's copy has an unexpected shape; it is replaced whole."
+        return Item(POLICY, line, replace)
+    if _policy_matches(want, have):
+        return Item(POLICY, SET)
+    line = f"{head} {_allows(have)} → {wanted}"
+    if have.get("enforcement") != want.get("enforcement"):
+        line += f"\n    enforcement: {_clean(str(have.get('enforcement')))} → {_clean(str(want.get('enforcement')))}"
+    if lost := _policy_removed(have, want):
+        line += f"\n    removes: {lost}"
+    return Item(POLICY, line, replace)
+
+
+def _policy_readable(policy: object) -> bool:
+    """Whether a policy GitHub answered has the shape gitgatesetup compares and shows: text name and
+    enforcement, rules a list of objects with a text type whose parameters, if any, are an object (and
+    allowed_events a list of text), and conditions.workflow_path with text-list include and exclude."""
+    if not isinstance(policy, dict) or not all(isinstance(policy.get(k), str) for k in ("name", "enforcement")):
+        return False
+    rules = policy.get("rules")
+    if not isinstance(rules, list) or not all(isinstance(r, dict) and isinstance(r.get("type"), str) for r in rules):
+        return False
+    for rule in rules:
+        params = rule.get("parameters", {})
+        events = params.get("allowed_events", []) if isinstance(params, dict) else None
+        if not isinstance(events, list) or not all(isinstance(e, str) for e in events):
+            return False
+    conditions = policy.get("conditions")
+    paths = conditions.get("workflow_path") if isinstance(conditions, dict) else None
+    if not isinstance(paths, dict):
+        return False
+    return all(isinstance(v := paths.get(k, []), list) and all(isinstance(p, str) for p in v)
+               for k in ("include", "exclude"))  # fmt: skip
+
+
+def _policy_events(policy: object) -> list[str]:
+    """The allowed events of every restrict_action_events rule, in order."""
+    out: list[str] = []
+    for rule in _rule_list(policy):
+        params = rule.get("parameters")
+        if rule.get("type") == "restrict_action_events" and isinstance(params, dict):
+            events = params.get("allowed_events")
+            out += [str(e) for e in events] if isinstance(events, list) else []
+    return out
+
+
+def _workflows(policy: object, key: str) -> list[str]:
+    """The `include` or `exclude` workflow paths of a policy."""
+    conditions = policy.get("conditions") if isinstance(policy, dict) else None
+    paths = conditions.get("workflow_path") if isinstance(conditions, dict) else None
+    found = paths.get(key) if isinstance(paths, dict) else None
+    return [str(p) for p in found] if isinstance(found, list) else []
+
+
+def _allows(policy: object) -> str:
+    return f"allows {_names(_policy_events(policy))} for {_names(_workflows(policy, 'include'))}"
+
+
+def _policy_matches(want: dict, have: dict) -> bool:
+    """Whether GitHub's copy is the request, whatever order its lists are in and with an empty exclude
+    left out: same name and enforcement, one restrict_action_events rule, the same events and files."""
+    rules = _rule_list(have)
+    return (
+        have.get("name") == want.get("name")
+        and have.get("enforcement") == want.get("enforcement")
+        and len(rules) == 1  # _policy_readable has checked every rule is an object
+        and rules[0].get("type") == "restrict_action_events"
+        and set(_policy_events(have)) == set(_policy_events(want))
+        and set(_workflows(have, "include")) == set(_workflows(want, "include"))
+        and not _workflows(have, "exclude")
+    )
+
+
+def _policy_removed(have: dict, want: dict) -> str:
+    """What replacing `have` with `want` drops: other rules, events, workflow files and exclusions."""
+    events, files = _policy_events(want), _workflows(want, "include")
+    gone = [_clean(str(r.get("type"))) for r in _rule_list(have) if r.get("type") != "restrict_action_events"]
+    gone += [f'event "{_clean(e)}"' for e in _policy_events(have) if e not in events]
+    gone += [f'workflow "{_clean(p)}"' for p in _workflows(have, "include") if p not in files]
+    gone += [f'excluded "{_clean(p)}"' for p in _workflows(have, "exclude")]
+    return ", ".join(gone)
 
 
 def _first_push(gh: GitHub, s: SetupRequest, live: dict | None, kept: KeptPushes, say, seen: Survey) -> Item | None:
