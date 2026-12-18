@@ -20,7 +20,8 @@ refusal of them is a switch the user turns on once that setting is off.
 
 - A repository can name a commit style in `rules.toml`. With one set, `push` refuses new commits that
   break it, and `pr_write` and `pr_merge` refuse titles and bodies that break it.
-- Signs of prose in a subject or title come back as warnings in the reply, and never refuse.
+- Softer signs of prose in a subject or title come back as warnings in the reply. A style can turn
+  `and` and a word list into refusals.
 - One switch makes `push`, `pr_write` and `pr_merge` refuse AI attribution.
 - Styles are named and shared: one `release-flow` style for release-flow, ha-skills, ha-integration-ci,
   ha-panel-ci, ha-ci-testing, ananas-shield and the Home Assistant custom integration repos on that
@@ -71,13 +72,22 @@ copy of the hook shows:
   builds PR titles.
 - At most 72 characters. Lowercase after the colon. No trailing period.
 - Scope, when present, is `[a-z0-9._/-]+`.
-- Breaking changes are marked only with `!`. A `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer is
-  refused, because release-flow reads only the `!`, so a footer declares a break nothing acts on.
+- No `and` after the colon: the hook matches it as a whole word, case-sensitively
+  (`sed 's/^[^:]*: //' | grep -Eqw 'and'`).
+- None of these words anywhere in the subject, ignoring case and as whole words: `actually`,
+  `really`, `properly`, `simply`, `just`, `finally`, `nobody`, `somehow`, `stuff`, `magic`, `nice`.
+- Breaking changes are marked only with `!`. A line starting `BREAKING CHANGE:` or
+  `BREAKING-CHANGE:`, in any case, is refused, because release-flow reads only the `!`, so a footer
+  declares a break nothing acts on.
 - Commits are subject-only. Below the subject, a message holds only blank lines, trailers
-  (`Token: value`) and `Closes #N`, `Refs #N`, `Fixes #N` or `Resolves #N`.
-- Subjects starting `Revert "`, `fixup! ` or `squash! ` skip the shape check, as the hook lets them
-  through. Their length is still checked.
+  (`^[A-Za-z][A-Za-z-]*: `) and lines starting `Closes #`, `Refs #`, `Fixes #` or `Resolves #`
+  (case-sensitive).
+- Subjects starting `Merge `, `Revert `, `fixup! ` or `squash! ` pass every check except length, as the
+  hook lets them through.
 - PR bodies may be empty.
+
+The gate's checks for this style are meant to give exactly the hook's answer, so a push that skipped
+the hook is refused for the same reasons. The one difference is AI attribution, below.
 
 ## Design
 
@@ -91,6 +101,8 @@ commit_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor
 title_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "style", "test"]
 max_length = 72
 lowercase = true
+refuse_and = true
+refuse_words = ["actually", "finally", "just", "magic", "nice", "nobody", "properly", "really", "simply", "somehow", "stuff"]
 breaking = "bang"
 body = "trailers"
 
@@ -105,19 +117,24 @@ commit_style = "release-flow"
 - `max_length`: 20 to 256, the whole first line in characters. Optional; without it only `MAX_TITLE`
   (256) applies.
 - `lowercase`: the description starts with a lowercase letter. Optional, default false.
+- `refuse_and`: refuse `and` as a whole word, case-sensitive, after the first `: `. Optional, default
+  false; when false, `and` is a warning.
+- `refuse_words`: up to 100 unique words of letters only, refused anywhere in the subject as whole words,
+  ignoring case. Optional, default none.
 - `breaking`: `"either"` accepts `!`, a footer, or both, as the spec does. `"bang"` refuses any
   `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer, so `!` is the only mark. Optional, default
   `"either"`.
 - `body`: `"any"` allows any commit body. `"trailers"` allows only blank lines, trailers and the four
-  issue references above. Optional, default `"any"`.
+  issue references, matched as the hook matches them. Optional, default `"any"`.
 - `empty_body`: PR bodies must be empty. Optional, default false. The release-flow style leaves it
   unset.
 - `max_body_length`: a cap below `MAX_BODY` (65536) for PR bodies. Optional.
 - Under any style, a trailing period on the first line is refused, and a scope must match
   `[a-z0-9._/-]+`. Neither is a key.
 
-`commit_style` joins `OPTION_KEYS` in `[repos]`, and under v1 rules joins `REPO_KEYS`. It must name a
-style in `[commit_styles]`. `gitgaterules check` reports one that does not, and warns about a style no
+`commit_style` joins `OPTION_KEYS` in `[repos]`. Styles need a v2 rules file (one with `[sessions]`);
+a v1 file is not given them, since `gitgaterules` already asks for v1 files to be migrated.
+`commit_style` must name a style in `[commit_styles]`. `gitgaterules check` reports one that does not, and warns about a style no
 repository uses. A repository without `commit_style` is checked as today.
 
 A new top-level setting turns on the attribution check for every repository:
@@ -135,17 +152,22 @@ themselves are edited by hand, then checked.
 
 One pure module, `style.py`, used by all three tools:
 
-- `subject(line, types, style) -> (problems, warnings)`. Problems, each a short reason: not the spec's
-  shape; a scope outside `[a-z0-9._/-]+`; a type not in `types`; longer than `max_length`; an uppercase
-  or non-letter start under `lowercase`; ends in `.`. Warnings: a comma or `;`; the words `and`, `so`,
-  `because` or `once`; a description that starts with `a`, `an` or `the`; an em dash, an en dash or
-  ` - `.
-- `message(text, style) -> problems`: the lines below the subject, under `breaking` and `body`.
+- `subject(line, types, style) -> (problems, warnings)`. Problems, each a short reason: longer than
+  `max_length`; not the spec's shape; a scope outside `[a-z0-9._/-]+`; a type not in `types`; an
+  uppercase or non-letter start under `lowercase`; ends in `.`; `and` under `refuse_and`; a word from
+  `refuse_words`. Warnings: a comma or `;`; the words `so`, `because`, `which` or `once`, and `and` when
+  it is not refused; a description that starts with `a`, `an` or `the`; an em dash, an en dash or ` - `.
+  On push, a commit subject starting `Merge `, `Revert `, `fixup! ` or `squash! ` is checked for length
+  only. PR titles and `pr_merge` titles get no such exemption.
+- `message(text, style) -> problems`: the lines below the subject, under `breaking` and `body`. Skipped
+  for those four kinds of subject.
 - `attribution(text) -> list[str]`: the lines that credit an AI tool. A line counts when, ignoring case,
   it is a `Co-Authored-By:` trailer naming Claude, Anthropic, Gemini, Antigravity, Copilot, Codex,
   ChatGPT or OpenAI, or holding `noreply@anthropic.com`; a `Claude-Session:` trailer; or a line holding
   `Generated with` and one of those names or `Claude Code`. This covers the hook's patterns. The list is
-  in code, and adding a name is a code change. A human `Co-Authored-By` passes.
+  in code, and adding a name is a code change. A human `Co-Authored-By` passes. Unlike the hook, this
+  check also applies to `Merge `, `Revert `, `fixup! ` and `squash! ` commits, since the user wants no AI
+  attribution anywhere.
 
 The first line of a commit message, after leading blank lines, is its subject.
 
@@ -199,21 +221,27 @@ reads the agent's repository.
 
 - Styles as a named top-level table that a repository names, because `gitgaterules` cannot rewrite a
   nested table inside a `[repos]` entry, and a preset was asked for anyway.
+- Styles only in v2 rules files.
 - Types matched exactly in lowercase, stricter than the spec, as the hook does.
 - A trailing period and a scope outside `[a-z0-9._/-]+` always refused under a style, with no keys.
 - `ai_attribution` global rather than per repository: the user wants it everywhere once Claude Code's
   attribution is off.
 - A style refusal on push is a plain refusal, never a handover, and is checked first.
-- Merge commits skipped by parent count. `Revert "`, `fixup! ` and `squash! ` subjects skip the shape
-  check, as the hook does.
-- The attribution name list lives in code.
+- Merge commits skipped by parent count, and `Merge `, `Revert `, `fixup! ` and `squash! ` subjects
+  checked for length only, as the hook does.
+- The attribution name list lives in code, and the attribution check also covers the subjects the hook
+  lets through.
 
-## Open for the user
+## Decided by the user
 
-- The hook refuses `and` after the colon and a list of editorialising words (`actually`, `really`,
-  `properly`, `simply`, `just`, `finally`, `nobody`, `somehow`, `stuff`, `magic`, `nice`). This design
-  only warns about `and` and does not look for those words, as the user decided for prose signs. Should
-  the release-flow style refuse them too, to match the hook?
+- Per-repo styles in `rules.toml`, with a reusable `release-flow` preset, rather than reading
+  `lint-pr.yml`.
+- The release-flow values above, including `revert` for commits but not titles, and `!` only.
+- Empty PR bodies pass; `empty_body` and `max_body_length` are optional per style.
+- `and` after the colon and the editorialising words are refusals the style can turn on, and are on for
+  `release-flow`, for exact parity with the hook. Commas, `;`, `so`, `because`, `which`, `once`, leading
+  articles and dashes stay warnings.
+- AI-attribution refusal is a switch, off until Claude Code's attribution setting is cleared.
 
 ## Left to the builder
 
