@@ -86,7 +86,7 @@ def test_the_merge_request_is_a_squash_that_bypasses_nothing():
     }  # fmt: skip
     assert gh._opener.calls == [(*MERGE, body)]
     assert gh._opener.headers[0]["x-github-api-version"] == "2026-03-10"
-    gh.comment("me/app", 7, "hi")
+    gh.create_issue("me/app", "t", "b")
     assert gh._opener.headers[1]["x-github-api-version"] == "2022-11-28"
 
 
@@ -181,12 +181,11 @@ def test_missing_branch_is_none():
 
 def test_json_body_and_headers_are_sent():
     gh = make()
-    gh.comment("me/app", 7, "hi")
-    assert gh._opener.calls == [("POST", "repos/me/app/issues/7/comments", {"body": "hi"})]
+    gh.create_issue("me/app", "t", "hi")
+    assert gh._opener.calls == [("POST", "repos/me/app/issues", {"title": "t", "body": "hi"})]
 
 
 CASES = [
-    (lambda g: g.comment("me/app", 7, "hi"), [("POST", "repos/me/app/issues/7/comments", {"body": "hi"})]),
     (
         lambda g: g.edit("me/app", 7, pull=True, base="dev"),
         [("PATCH", "repos/me/app/pulls/7", {"base": "dev"})],
@@ -212,14 +211,6 @@ CASES = [
                 {"head": "feat", "base": "main", "title": "t", "body": "b", "draft": True},
             )
         ],
-    ),
-    (
-        lambda g: g.review("me/app", 7, "COMMENT", "ok"),
-        [("POST", "repos/me/app/pulls/7/reviews", {"event": "COMMENT", "body": "ok"})],
-    ),
-    (
-        lambda g: g.review("me/app", 7, "REQUEST_CHANGES", "no"),
-        [("POST", "repos/me/app/pulls/7/reviews", {"event": "REQUEST_CHANGES", "body": "no"})],
     ),
     (
         lambda g: g.labels("me/app", 7, ["a"], ["b c"]),
@@ -290,19 +281,14 @@ def test_write_endpoints(act, expected):
 
 def test_writes_return_html_url():
     gh = make()
-    assert gh.comment("me/app", 7, "x") == URL
     assert gh.edit("me/app", 7, pull=True, title="t") == URL
     assert gh.create_issue("me/app", "t", "b") == URL
     assert gh.create_pull("me/app", "f", "main", "t", "b", False) == URL
-    assert gh.review("me/app", 7, "COMMENT", "x") == URL
 
 
-@pytest.mark.parametrize("event", ["APPROVE", "approve", "", "DISMISS"])
-def test_review_never_approves(event):
-    gh = make()
-    with pytest.raises(Refused, match="^Approving is the user's"):
-        gh.review("me/app", 7, event, "x")
-    assert gh._opener.calls == []
+def test_the_client_never_posts_comments_or_reviews():
+    """Comments, reviews and approvals are the user's, so the client has no method for them."""
+    assert not {"comment", "review", "approve"} & set(dir(GitHub))
 
 
 def test_run_action_rejects_unknown():
@@ -377,15 +363,15 @@ def test_run_is_read():
 
 
 def test_refusal_carries_githubs_message():
-    gh = make({("POST", "repos/me/app/issues/7/comments"): (422, "Validation Failed", {})})
+    gh = make({("POST", "repos/me/app/issues"): (422, "Validation Failed", {})})
     with pytest.raises(FromGitHub, match="422: Validation Failed"):
-        gh.comment("me/app", 7, "x")
+        gh.create_issue("me/app", "t", "x")
 
 
 def test_githubs_message_is_scrubbed_and_cut():
-    gh = make({("POST", "repos/me/app/issues/7/comments"): (422, "tok leaked\n\x1b[2J" + "y" * 900, {})})
+    gh = make({("POST", "repos/me/app/issues"): (422, "tok leaked\n\x1b[2J" + "y" * 900, {})})
     with pytest.raises(FromGitHub) as e:
-        gh.comment("me/app", 7, "x")
+        gh.create_issue("me/app", "t", "x")
     text = str(e.value)
     assert "tok leaked" not in text and "[token] leaked" in text
     assert "\n" not in text and "\x1b" not in text

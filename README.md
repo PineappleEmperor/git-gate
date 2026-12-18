@@ -44,10 +44,12 @@ escapes and control characters.
 
 - `clone`, `fetch`, `push`, `prune`: git, through bundles (above).
 - `pr_read`: `view`, `list` (state open, closed, merged or all; head, base, limit, search) and
-  `diff`. `pr_write`: `create`, `edit`, `comment`, `review_comment`, `request_changes`, `close`,
-  `reopen`, `ready`.
+  `diff`. `pr_write`: `create`, `edit`, `close`, `reopen`, `ready`.
 - `issue_read`: `view` (with the last 20 comments) and `list` (state, labels, limit, search).
-  `issue_write`: `create`, `edit`, `comment`, `close`, `reopen`.
+  `issue_write`: `create`, `edit`, `close`, `reopen`.
+- No tool comments on a pull request or issue, or posts a review. The token acts as you, so a
+  comment would go out in your name. A `comment`, `review`, `review_comment` or `request_changes`
+  action is refused, and the agent is told to put what it would have said in its reply to you.
 - The read tools are separate from the write tools so that permission rules, which name a tool and
   never its arguments, can allow `pr_read` and `issue_read` and ask for `pr_write` and `issue_write`.
 - `search` on `pr_read` and `issue_read` `list` runs GitHub's issue search, one page, with
