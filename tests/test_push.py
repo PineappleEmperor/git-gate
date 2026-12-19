@@ -638,6 +638,26 @@ def test_merge_commits_are_not_checked(env, checkout, monkeypatch):
     assert "Pushed 3 commit(s)" in push(env, checkout, "feat")
 
 
+def test_a_merge_commit_is_checked_for_attribution_only(env, checkout, monkeypatch):
+    git("switch", "-q", "-c", "side", cwd=checkout)
+    commit(checkout, "s.txt", message="fix: side")
+    git("switch", "-q", "-c", "feat", "main", cwd=checkout)
+    commit(checkout, "a.txt", message="fix: first")
+    git("merge", "-q", "--no-ff", "-m", f"Bad Merge.\n\n{CLAUDE}", "side", cwd=checkout)
+    merge_sha = git("rev-parse", "HEAD", cwd=checkout).strip()
+    styled(env, monkeypatch, attribution="refuse")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "feat")
+    assert str(e.value) == (
+        "Not pushed: 1 commit(s) break me/app's ai_attribution rule:\n"
+        f'  {merge_sha[:12]} Bad Merge.: credits an AI tool: "{CLAUDE}"\n'
+        "None of these commits is on GitHub yet: reword them locally and push again."
+    )
+    assert remote_ref(env, "feat") == "" and Handovers(env.state).open() == []
+    styled(env, monkeypatch)  # attribution allowed: the merge commit passes the style checks it is exempt from
+    assert "Pushed 3 commit(s)" in push(env, checkout, "feat")
+
+
 def test_commits_already_on_the_branch_are_not_checked(env, checkout, monkeypatch):
     git("switch", "-q", "-c", "feat", cwd=checkout)
     commit(checkout, "a.txt", message="Fixed it.")

@@ -758,16 +758,14 @@ def _check_messages(
 ) -> list[str]:
     """Refuse the push if an added commit breaks the style or credits an AI tool; else its warning lines.
 
-    Merge commits (more than one parent) are skipped.
+    Merge commits (more than one parent) skip the style checks but not the attribution check.
     """
     broken, warnings = [], []
     rules_broken = set()
     for sha, parents, text in added:
-        if parents > 1:
-            continue
         head, _ = style.split(text)
         problems, soft = [], []
-        if commit_style:
+        if commit_style and parents <= 1:
             problems, soft = style.subject(head, commit_style.commit_types, commit_style, commit=True)
             problems += style.message(text, commit_style)
             if problems:
