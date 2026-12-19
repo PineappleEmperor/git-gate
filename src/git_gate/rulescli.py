@@ -45,7 +45,7 @@ usage: gitgaterules <command>
   revoke <folder> merge <repo>             stop that, and leave its other grants alone
   no-ci <repo> on|off                      let pull requests there merge without any checks
   commit-style <repo> <style|none>         set the [commit_styles] entry a repo's commits and titles must follow
-  add-session <folder> [--repo <repo>]   make a project folder a session, with its own repo
+  add-session <folder> [--repo <repo>]     make a project folder a session, with its own repo
   remove-session <folder>                  remove a session
   group <name> add|remove <repo|@group>    change a group, making it if it is new
   migrate [--write [--yes-pairings <folder>=<repo> ...]]
