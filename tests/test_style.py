@@ -1,5 +1,6 @@
 """Commit and PR title style checks, and their parity with release-flow's commit-msg hook."""
 
+import os
 import shutil
 import subprocess
 from dataclasses import replace
@@ -200,6 +201,12 @@ def test_message_problems_under_trailers():
     assert any("narrative" in p for p in message("fix: x\n\nnote:nospace", STYLE))
 
 
+def test_message_skips_comment_lines_as_the_hook_does():
+    assert message("fix: x\n\n#42 follow-up\n# note\nCloses #1", STYLE) == []
+    assert message("fix!: x\n\n#BREAKING CHANGE: x", STYLE) == []
+    assert any("narrative" in p for p in message("fix: x\n\n #42 indented", STYLE))
+
+
 def test_message_problems_under_bang():
     for footer in ("BREAKING CHANGE: x", "breaking-change: x"):
         assert any("BREAKING" in p for p in message(f"fix!: x\n\n{footer}", STYLE))
@@ -224,6 +231,9 @@ def test_message_does_not_judge_the_subject():
         "\U0001f916 Generated with [Claude Code](https://claude.com/claude-code)",
         "Generated with Codex",
         "Signed-off-by: x <noreply@anthropic.com>",
+        "Co-authored-by: ClaudeBot <bot@example.com>",
+        "Co-Authored-By: Claude4 <x@example.com>",
+        "Generated with ClaudeCode",
     ],
 )
 def test_attribution_finds(line):
@@ -318,6 +328,16 @@ PARITY = [
     "fix: x\n\nCo-Authored-By: Alice <a@b>",
     "fix: x\n\nClaude-Session: https://claude.ai/code/session_1",
     "fix: x\n\nGenerated with Claude Code",
+    "fix: x\n\nCo-authored-by: ClaudeBot <bot@example.com>",
+    "fix: x\n\nCo-Authored-By: Claude4 <x@example.com>",
+    "fix: x\n\nGenerated with ClaudeCode",
+    "fix: x\n\nGenerated with Anthropic tools",
+    "fix: x\n\nGenerated with AnthropicBot",
+    "fix: x\n\n#42 follow-up",
+    "fix: x\n\n# comment\nCloses #1",
+    "chore: x" + "é" * 64,
+    "chore: x" + "é" * 65,
+    "fix: éx",
 ]
 
 
@@ -332,11 +352,17 @@ def test_style_matches_the_release_flow_hook(text, tmp_path):
     `message` and, for subjects the hook checks, no line from `attribution`, which models
     `ai_attribution = "refuse"`. Only attribution lines the hook also refuses appear here; the gate's
     wider list is covered in test_attribution_finds. No message starts with a blank line or has a line
-    starting with `#`: the hook reads the first non-`#` line even when blank, and `split` skips blanks.
+    starting with `#` as its first line or in an attribution: the hook reads the first non-`#` line even
+    when blank, `split` skips blanks, and `attribution` does not skip `#` lines. The hook counts
+    characters in the locale it runs in, so it runs with `LC_ALL=C.UTF-8`: the non-ASCII subjects are
+    72 and 73 characters long, and `é` is outside `[a-z]`.
     """
     path = tmp_path / "msg"
-    path.write_text(text + "\n")
-    hook = subprocess.run(["bash", str(HOOK), str(path)], capture_output=True, text=True, check=False)
+    path.write_text(text + "\n", encoding="utf-8")
+    hook = subprocess.run(
+        ["bash", str(HOOK), str(path)],
+        capture_output=True, text=True, check=False, env={**os.environ, "LC_ALL": "C.UTF-8"},
+    )  # fmt: skip
     head, _ = split(text)
     found = subject(head, STYLE.commit_types, STYLE, commit=True)[0] + message(text, STYLE)
     if not head.startswith(EXEMPT):

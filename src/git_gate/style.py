@@ -43,7 +43,8 @@ BREAKING_FOOTER = re.compile(r"BREAKING[ -]CHANGE:", re.IGNORECASE)
 TRAILER = re.compile(r"[A-Za-z][A-Za-z-]*: ")
 REFERENCE = re.compile(r"(Closes|Refs|Fixes|Resolves) #")
 
-AI_NAMES = r"\b(claude|anthropic|gemini|antigravity|copilot|codex|chatgpt|openai)\b"
+# Claude and Anthropic match as the hook's do, with no word boundary after them (ClaudeBot, Claude4).
+AI_NAMES = r"(\b(claude|anthropic)|\b(gemini|antigravity|copilot|codex|chatgpt|openai)\b)"
 ATTRIBUTION = (
     re.compile(rf"^co-authored-by:.*{AI_NAMES}", re.IGNORECASE),
     re.compile(r"^claude-session:", re.IGNORECASE),
@@ -209,7 +210,7 @@ def message(text: str, style: CommitStyle) -> list[str]:
     if head.startswith(EXEMPT):
         return []
     problems: list[str] = []
-    lines = rest.split("\n")
+    lines = [line for line in rest.split("\n") if not line.startswith("#")]  # the hook ignores these too
     if style.breaking == "bang" and any(BREAKING_FOOTER.match(line) for line in lines):
         problems.append('a BREAKING CHANGE footer is not read: mark the subject "<type>!:" instead')
     if style.body == "trailers":
