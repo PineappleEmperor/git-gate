@@ -230,6 +230,7 @@ def test_merge_body_follows_body_and_breaking(m, styled):
     path = m.ws / "body.md"
     for text, match in (
         ("A narrative line\n", "narrative body line"),
+        ("# Summary\n", "narrative body line"),  # GitHub keeps `#` lines in a squash commit
         ("Refs #3\nBREAKING CHANGE: gone\n", "BREAKING CHANGE footer"),
     ):
         path.write_text(text)

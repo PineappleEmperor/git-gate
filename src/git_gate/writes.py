@@ -247,7 +247,7 @@ def check_squash_text(rules: Rules, repo_rules: RepoRules, repo: str, title: str
     attribution switch. `empty_body` and `max_body_length` are for PR bodies and do not apply."""
     notes = _check_title(rules, repo_rules, repo, title)
     if repo_rules.style is not None and body:
-        _refuse_body(repo_rules, repo, style.message(f"{title}\n\n{body}", repo_rules.style))
+        _refuse_body(repo_rules, repo, style.message(f"{title}\n\n{body}", repo_rules.style, skip_comments=False))
     _no_attribution(rules, "body", body)
     return notes
 

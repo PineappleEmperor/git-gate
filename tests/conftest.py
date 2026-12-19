@@ -150,26 +150,13 @@ CLAUDE = "Co-Authored-By: Claude <noreply@anthropic.com>"
 @pytest.fixture
 def styled(env, monkeypatch):
     """Rewrite the rules as a v2 file whose one session is the workspace, with me/app on `style` (a
-    `[commit_styles.release-flow]` table); `merge` lets the session merge, `refuse_words` adds that key to
-    the style and `protected_branches` sets the top-level list. Returns the writer."""
+    `[commit_styles.release-flow]` table); `merge` lets the session merge. Returns the writer."""
 
-    def write(
-        *,
-        style: str | None = RELEASE_FLOW,
-        attribution: str | None = None,
-        merge: bool = False,
-        refuse_words: list[str] | None = None,
-        protected_branches: list[str] | None = None,
-    ) -> None:
+    def write(*, style: str | None = RELEASE_FLOW, attribution: str | None = None, merge: bool = False) -> None:
         head = f'ai_attribution = "{attribution}"\n' if attribution else ""
-        if protected_branches is not None:
-            head += f"protected_branches = {json.dumps(protected_branches)}\n"
-        table = style or ""
-        if style and refuse_words is not None:
-            table += f"refuse_words = {json.dumps(refuse_words)}\n"
         repo = '[repos."me/app"]\ncommit_style = "release-flow"\n' if style else ""
         may = 'merge = ["me/app"]\n' if merge else ""
-        (env.cfg / "rules.toml").write_text(f'{head}{table}[sessions."{env.ws}"]\nrepo = "me/app"\n{may}{repo}')
+        (env.cfg / "rules.toml").write_text(f'{head}{style or ""}[sessions."{env.ws}"]\nrepo = "me/app"\n{may}{repo}')
         monkeypatch.chdir(env.ws)
 
     return write

@@ -48,7 +48,9 @@ AI_NAMES = r"(\b(claude|anthropic)|\b(gemini|antigravity|copilot|codex|chatgpt|o
 ATTRIBUTION = (
     re.compile(rf"^co-authored-by:.*{AI_NAMES}", re.IGNORECASE),
     re.compile(r"^claude-session:", re.IGNORECASE),
-    re.compile(rf"generated with.*({AI_NAMES}|claude code)", re.IGNORECASE),
+    re.compile(
+        r"generated with.*(claude|anthropic|\b(gemini|antigravity|copilot|codex|chatgpt|openai)\b)", re.IGNORECASE
+    ),
     re.compile(r"noreply@anthropic\.com", re.IGNORECASE),
 )
 
@@ -204,13 +206,17 @@ def _prose(description: str) -> list[str]:
     return warnings
 
 
-def message(text: str, style: CommitStyle) -> list[str]:
-    """Problems in the lines below the subject; none for the subjects the hook lets through."""
+def message(text: str, style: CommitStyle, *, skip_comments: bool = True) -> list[str]:
+    """Problems in the lines below the subject; none for the subjects the hook lets through.
+
+    Lines starting `#` are skipped, as the hook skips them, unless `skip_comments` is false: GitHub
+    keeps them in a squash commit.
+    """
     head, rest = split(text)
     if head.startswith(EXEMPT):
         return []
     problems: list[str] = []
-    lines = [line for line in rest.split("\n") if not line.startswith("#")]  # the hook ignores these too
+    lines = [line for line in rest.split("\n") if not (skip_comments and line.startswith("#"))]
     if style.breaking == "bang" and any(BREAKING_FOOTER.match(line) for line in lines):
         problems.append('a BREAKING CHANGE footer is not read: mark the subject "<type>!:" instead')
     if style.body == "trailers":

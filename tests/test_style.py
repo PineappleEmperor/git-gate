@@ -205,6 +205,7 @@ def test_message_skips_comment_lines_as_the_hook_does():
     assert message("fix: x\n\n#42 follow-up\n# note\nCloses #1", STYLE) == []
     assert message("fix!: x\n\n#BREAKING CHANGE: x", STYLE) == []
     assert any("narrative" in p for p in message("fix: x\n\n #42 indented", STYLE))
+    assert any("narrative" in p for p in message("fix: x\n\n# Summary", STYLE, skip_comments=False))
 
 
 def test_message_problems_under_bang():
@@ -234,6 +235,8 @@ def test_message_does_not_judge_the_subject():
         "Co-authored-by: ClaudeBot <bot@example.com>",
         "Co-Authored-By: Claude4 <x@example.com>",
         "Generated with ClaudeCode",
+        "Generated with SuperClaude",
+        "Generated with MyAnthropicTool",
     ],
 )
 def test_attribution_finds(line):
@@ -333,6 +336,9 @@ PARITY = [
     "fix: x\n\nGenerated with ClaudeCode",
     "fix: x\n\nGenerated with Anthropic tools",
     "fix: x\n\nGenerated with AnthropicBot",
+    "fix: x\n\nGenerated with SuperClaude",
+    "fix: x\n\nGenerated with MyAnthropicTool",
+    "fix: x\n\nGenerated with: SuperClaude",
     "fix: x\n\n#42 follow-up",
     "fix: x\n\n# comment\nCloses #1",
     "chore: x" + "é" * 64,
