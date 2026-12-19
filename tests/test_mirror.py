@@ -105,17 +105,17 @@ def test_sync_mirrors_heads_and_prunes(env, m, rules):
     main = git("rev-parse", "HEAD", cwd=seed)
     git("push", "-q", env.url, "main:refs/heads/gone", "main:refs/heads/topic/x", cwd=seed)
     with m.lock(REPO):
-        assert m.sync(REPO, TOKEN, rules) == {"main": main, "gone": main, "topic/x": main}
+        assert m.sync(REPO, TOKEN, rules, "sha1") == {"main": main, "gone": main, "topic/x": main}
     git("update-ref", "-d", "refs/heads/gone", cwd=env.bare)
     new = seed_push(env, "b.txt")
-    assert m.sync(REPO, TOKEN, rules) == {"main": new, "topic/x": main}
+    assert m.sync(REPO, TOKEN, rules, "sha1") == {"main": new, "topic/x": main}
     assert mgit(m, "for-each-ref", "--format=%(refname)") == "refs/heads/main\nrefs/heads/topic/x"
     assert mgit(m, "tag") == ""
 
 
 def test_sync_empty_remote(env, m, rules):
     git("init", "-q", "--bare", str(env.remote / "me/empty.git"))
-    assert m.sync("me/empty", TOKEN, rules) == {}
+    assert m.sync("me/empty", TOKEN, rules, "sha1") == {}
 
 
 # --- import --------------------------------------------------------------------------------
@@ -126,7 +126,7 @@ def test_import_bundle_returns_branch_sha(env, m, rules, checkout):
     commit(checkout, "a.txt")
     tip = commit(checkout, "b.txt")
     b = bundle(checkout, env.state / "tmp" / "push.bundle", "feat")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     assert m.import_bundle(REPO, b, "feat", rules) == tip
     mgit(m, "cat-file", "-e", f"{tip}^{{commit}}")
     mgit(m, "fsck", "--no-progress", "--no-dangling")
@@ -136,7 +136,7 @@ def test_import_bundle_returns_branch_sha(env, m, rules, checkout):
 def test_import_twice_and_nested_names(env, m, rules, checkout):
     git("switch", "-q", "-c", "feat", cwd=checkout)
     commit(checkout, "a.txt")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     m.import_bundle(REPO, bundle(checkout, env.state / "tmp" / "1.bundle", "feat"), "feat", rules)
     git("switch", "-q", "--detach", cwd=checkout)
     git("branch", "-q", "-D", "feat", cwd=checkout)
@@ -164,7 +164,7 @@ def test_import_refuses_extra_refs(env, m, rules, checkout, extra):
     else:
         refs, branch = ["feat", *extra], "feat"
     b = bundle(checkout, env.state / "tmp" / "push.bundle", *refs)
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     with pytest.raises(Refused, match="exactly one ref"):
         m.import_bundle(REPO, b, branch, rules)
     assert mgit(m, "for-each-ref", "refs/gate/") == ""
@@ -173,7 +173,7 @@ def test_import_refuses_extra_refs(env, m, rules, checkout, extra):
 def test_import_refuses_corrupt_bundle(env, m, rules, checkout):
     git("switch", "-q", "-c", "feat", cwd=checkout)
     commit(checkout, "a.txt", "some content " * 50)
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     m.import_bundle(REPO, bundle(checkout, env.state / "tmp" / "good.bundle", "feat"), "feat", rules)
     assert mgit(m, "for-each-ref", "refs/gate/incoming/") != ""
     commit(checkout, "b.txt", "other content " * 50)
@@ -203,7 +203,7 @@ def test_import_missing_prerequisites(env, m, rules, checkout):
     git("switch", "-q", "-c", "feat", cwd=checkout)
     commit(checkout, "feat.txt")
     b = bundle(checkout, env.state / "tmp" / "push.bundle", "feat")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     with pytest.raises(Refused) as e:
         m.import_bundle(REPO, b, "feat", rules)
     msg = str(e.value)
@@ -280,7 +280,7 @@ def test_export_full_and_incremental(env, m, rules, checkout):
     git("switch", "-q", "-c", "dev", cwd=seed)
     dev = commit(seed, "dev.txt", "dev " * 200)
     git("push", "-q", env.url, "dev", cwd=seed)
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
 
     full = env.tmp / "full.bundle"
     assert m.export_bundle(REPO, full, [], rules) is True
@@ -305,7 +305,7 @@ def test_export_always_lists_every_branch(env, m, rules, checkout):
     """A have list carries no branch names: a new branch at a known commit must still arrive."""
     main = git("rev-parse", "HEAD", cwd=checkout)
     git("push", "-q", env.url, f"{main}:refs/heads/release-1", cwd=env.tmp / "seed")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     out = env.tmp / "known.bundle"
     assert m.export_bundle(REPO, out, [main], rules) is True
     assert _heads_of(out) == {"main": main, "release-1": main}
@@ -317,13 +317,13 @@ def test_export_always_lists_every_branch(env, m, rules, checkout):
 
 def test_export_false_only_without_branches(env, m, rules):
     git("init", "-q", "--bare", str(env.remote / "me/empty.git"))
-    m.sync("me/empty", TOKEN, rules)
+    m.sync("me/empty", TOKEN, rules, "sha1")
     for have in ([], ["a" * 40]):
         out = env.tmp / "out.bundle"
         assert m.export_bundle("me/empty", out, have, rules) is False
         assert not out.exists()
     main = seed_push(env, "b.txt")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     assert m.export_bundle(REPO, env.tmp / "one.bundle", [main], rules) is True
 
 
@@ -337,7 +337,7 @@ def test_export_keeps_branches_whose_tips_the_agent_has(env, m, rules, checkout)
     git("fetch", "-q", "origin", cwd=checkout)  # the agent has main=m1, dev=d1
     d2 = commit(seed, "d2.txt")
     git("push", "-q", env.url, "dev", f"{d1}:refs/heads/main", f"{m1}:refs/heads/at-known", cwd=seed)
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
 
     out = env.tmp / "inc.bundle"
     assert m.export_bundle(REPO, out, [m1, d1], rules) is True
@@ -354,7 +354,7 @@ def test_export_keeps_a_branch_behind_every_have(env, m, rules, checkout):
     git("fetch", "-q", "origin", cwd=checkout)
     m3 = seed_push(env, "m3.txt")
     git("push", "-q", env.url, f"{root}:refs/heads/old", cwd=env.tmp / "seed")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
 
     out = env.tmp / "old.bundle"
     assert m.export_bundle(REPO, out, [m2], rules) is True
@@ -365,7 +365,7 @@ def test_export_keeps_a_branch_behind_every_have(env, m, rules, checkout):
 
 def test_export_empty_mirror(env, m, rules):
     git("init", "-q", "--bare", str(env.remote / "me/empty.git"))
-    m.sync("me/empty", TOKEN, rules)
+    m.sync("me/empty", TOKEN, rules, "sha1")
     out = env.tmp / "out.bundle"
     assert m.export_bundle("me/empty", out, [], rules) is False
     assert not out.exists()
@@ -373,7 +373,7 @@ def test_export_empty_mirror(env, m, rules):
 
 def test_export_ignores_unknown_have(env, m, rules):
     main = seed_push(env, "b.txt")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     tree = mgit(m, "rev-parse", "main^{tree}")
     have = ["0" * 40, "nothex", "--all", main.upper(), main[:12], tree, "", "f" * 64]
     out = env.tmp / "out.bundle"
@@ -392,10 +392,10 @@ def test_ancestry_helpers(env, m, rules, checkout):
     git("switch", "-q", "-c", "feat", cwd=checkout)
     commit(checkout, "a.txt")
     tip = commit(checkout, "b.txt")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     m.import_bundle(REPO, bundle(checkout, env.state / "tmp" / "p.bundle", "feat"), "feat", rules)
     upstream = seed_push(env, "up.txt")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     assert m.is_ancestor(REPO, base, tip, rules) is True
     assert m.is_ancestor(REPO, upstream, tip, rules) is False
     assert m.merge_base(REPO, upstream, tip, rules) == base
@@ -419,7 +419,7 @@ NONE = Protected((), ())
 
 def _changes(env, m, rules, checkout, branch, patterns=DEFAULT_HANDOVER_PATHS) -> tuple[str, Protected]:
     """Bundle `branch` from the checkout, import it, and run the check as push will."""
-    heads = m.sync(REPO, TOKEN, rules)
+    heads = m.sync(REPO, TOKEN, rules, "sha1")
     sha = m.import_bundle(REPO, bundle(checkout, env.state / "tmp" / f"{branch}.bundle", branch), branch, rules)
     return sha, m.protected_changes(REPO, sha, heads.get(branch), heads.get("main"), patterns, rules)
 
@@ -624,7 +624,7 @@ def test_protected_changes_against_existing_remote_branch(env, m, rules, checkou
 def test_protected_changes_no_default_branch_checks_all_history(env, m, rules, checkout):
     git("switch", "-q", "--orphan", "fresh", cwd=checkout)
     root = commit(checkout, ".githooks/x")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     sha = m.import_bundle(REPO, bundle(checkout, env.state / "tmp" / "f.bundle", "fresh"), "fresh", rules)
     assert sha == root
     assert m.protected_changes(REPO, sha, None, None, DEFAULT_HANDOVER_PATHS, rules) == Protected(
@@ -640,7 +640,7 @@ def test_protected_changes_ignores_replace_refs(env, m, rules, checkout):
     git("switch", "-q", "-c", "decoy", cwd=checkout)
     good = commit(checkout, "ok.txt")
     git("push", "-q", env.url, "sneaky", "decoy", cwd=checkout)
-    heads = m.sync(REPO, TOKEN, rules)
+    heads = m.sync(REPO, TOKEN, rules, "sha1")
     mgit(m, "replace", bad, good)
     assert mgit(m, "for-each-ref", "refs/replace/") != ""
     main = heads["main"]
@@ -745,7 +745,7 @@ def test_protected_changes_pattern_directory_as_file(env, m, rules, checkout):
 
 
 def _imported(env, m, rules, checkout, branch: str) -> str:
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     return m.import_bundle(REPO, bundle(checkout, env.state / "tmp" / f"{branch}.bundle", branch), branch, rules)
 
 
@@ -849,7 +849,7 @@ def test_push_from_mirror(env, m, rules, checkout):
     git("switch", "-q", "-c", "feat", cwd=checkout)
     tip = commit(checkout, "a.txt")
     git("tag", "v1", cwd=checkout)
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     sha = m.import_bundle(REPO, bundle(checkout, env.state / "tmp" / "p.bundle", "feat"), "feat", rules)
     proc = m.push(REPO, sha, "feat", TOKEN, rules)
     assert isinstance(proc, subprocess.CompletedProcess)
@@ -859,7 +859,7 @@ def test_push_from_mirror(env, m, rules, checkout):
     git("switch", "-q", "main", cwd=checkout)
     other = commit(checkout, "b.txt")
     git("push", "-q", env.url, "main:refs/heads/elsewhere", cwd=checkout)
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     rejected = m.push(REPO, other, "feat", TOKEN, rules)
     assert rejected.returncode != 0
     assert git("rev-parse", "refs/heads/feat", cwd=env.bare) == tip
@@ -867,7 +867,7 @@ def test_push_from_mirror(env, m, rules, checkout):
 
 def test_push_refuses_bad_inputs(env, m, rules):
     sha = seed_push(env, "b.txt")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     with pytest.raises(Refused):
         m.push(REPO, sha, "-x", TOKEN, rules)
     with pytest.raises(Refused):
@@ -876,7 +876,7 @@ def test_push_refuses_bad_inputs(env, m, rules):
 
 def test_keep_and_drop_handover_refs(env, m, rules):
     sha = seed_push(env, "b.txt")
-    m.sync(REPO, TOKEN, rules)
+    m.sync(REPO, TOKEN, rules, "sha1")
     m.keep(REPO, "refs/gate/handover/7", sha, rules)
     assert mgit(m, "rev-parse", "refs/gate/handover/7") == sha
     m.drop(REPO, "refs/gate/handover/7", rules)

@@ -17,7 +17,7 @@ from git_gate.config import NO_CI, Rules
 from git_gate.github import FromGitHub, GitHub, GitHubError, RateLimited
 from git_gate.gitops import Git
 
-SHA = re.compile(r"[0-9a-fA-F]{7,40}")
+SHA = re.compile(r"[0-9a-fA-F]{7,64}")  # abbreviated or full, SHA-1 (40) or SHA-256 (64)
 PULL_REF = re.compile(r"#(\d+)")
 ACTIONS_JOB = re.compile(r"/actions/runs/(\d+)/job/\d+")
 LOG_STAMP = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ")  # GitHub's prefix on each log line

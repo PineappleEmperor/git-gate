@@ -169,7 +169,8 @@ def build(
         ) -> str:  # fmt: skip
             """Squash-merge a pull request of a private repo into its default branch, where the user switched it on.
 
-            - sha: the full 40-character head commit you reviewed. Anything pushed since is refused.
+            - sha: the full head commit you reviewed (40 hex digits, 64 in a SHA-256 repository). Anything
+              pushed since is refused.
             - title, body_file: the squash commit's message; body_file as for pr_write. No [skip ci] or the like.
             - deploys: pass deploys=true for a repo that deploys on merge, after the user agreed to deploy.
             - delete_branch: delete the branch once it is merged.
@@ -206,7 +207,8 @@ def build(
     async def clone(repo: str, path: str) -> str:
         """Clone an allowlisted GitHub repo into a new directory under an allowed workspace.
 
-        Nothing is checked out: run `git -C <path> reset --hard` in the sandbox afterwards.
+        Nothing is checked out: run `git -C <path> reset --hard` in the sandbox afterwards. The clone has
+        the repository's object format (SHA-1 or SHA-256).
         """
         return await run("clone", repo=repo, path=path)
 
@@ -247,7 +249,7 @@ def build(
     async def checks(repo: str, ref: int | str, wait: bool = False, timeout_minutes: int = 20) -> str:
         """Whether CI passed on a pull request, branch or commit: use this, not `gh pr checks`.
 
-        `ref` is a pull request number (12 or "#12"), a branch name, or a commit SHA (7 to 40 hex
+        `ref` is a pull request number (12 or "#12"), a branch name, or a commit SHA (7 to 64 hex
         digits). Returns the commit SHA, then one line per check run and commit status (name, state,
         conclusion, duration, the Actions run id when there is one, URL), then a verdict line: "All N
         passed", "N failing: <names>", "N still running" or "No checks reported". Neutral and skipped

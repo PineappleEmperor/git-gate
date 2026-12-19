@@ -233,6 +233,7 @@ class Gate:
             raise Refused(f"{path} does not name a new directory.")
         url = self.git.url(repo)
         t = rules.git_timeout
+        algorithm = self.github(token).hash_algorithm(repo)  # git init cannot learn it from the remote
         with open_dir(rules, target.parent, "Clone parent") as (pfd, preal):
             try:
                 os.rmdir(name, dir_fd=pfd)
@@ -243,7 +244,9 @@ class Gate:
             staging = Path(tempfile.mkdtemp(dir=self.state / "staging"))
             try:
                 work = staging / "repo"
-                self.git.run(["init", "--quiet", "--initial-branch=main", str(work)], timeout=t)
+                self.git.run(
+                    ["init", "--quiet", "--initial-branch=main", f"--object-format={algorithm}", str(work)], timeout=t
+                )
                 gd = work / ".git"
                 self.git.run(["config", "remote.origin.url", url], timeout=t, git_dir=gd)
                 self.git.run(
@@ -302,9 +305,10 @@ class Gate:
         if len(have) > MAX_HAVE:
             raise Refused(f"have lists {len(have)} SHAs; the gate takes at most {MAX_HAVE}.")
         require_absolute(bundle, "Bundle output path")
+        algorithm = self.github(token).hash_algorithm(repo)
         with self._staged("fetch") as tmp:
             with self.mirror.lock(repo):
-                heads = self.mirror.sync(repo, token, rules)
+                heads = self.mirror.sync(repo, token, rules, algorithm)
                 wrote = self.mirror.export_bundle(repo, tmp, list(have), rules)
             if not wrote:
                 return f"{repo} has no branches on GitHub yet; nothing to fetch, and no bundle was written."
@@ -328,8 +332,9 @@ class Gate:
             api = self.github(token)
             default = api.default_branch(repo)
             protected = writes.protection(rules, api, repo, branch, default)
+            algorithm = api.hash_algorithm(repo)
             with self.mirror.lock(repo):
-                heads = self.mirror.sync(repo, token, rules)
+                heads = self.mirror.sync(repo, token, rules, algorithm)
                 sha = self.mirror.import_bundle(repo, staged, branch, rules)
                 remote = heads.get(branch)
                 if remote == sha:

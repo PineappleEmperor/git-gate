@@ -95,7 +95,13 @@ def test_pr_merge_prompts_as_any_tool_does(env):
 def test_pr_merge_tells_the_agent_what_it_needs(env):
     [tool] = [t for t in anyio.run(merging(env).list_tools) if t.name == "pr_merge"]
     text = " ".join(tool.description.split())
-    for needed in ("full 40-character", "deploys=true", "have another agent review", "call again", "Dependabot"):
+    for needed in (
+        "40 hex digits, 64 in a SHA-256 repository",
+        "deploys=true",
+        "have another agent review",
+        "call again",
+        "Dependabot",
+    ):
         assert needed in text, needed
 
 

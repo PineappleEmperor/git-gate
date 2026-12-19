@@ -60,6 +60,9 @@ class FakeGitHub:
     def default_branch(self, repo: str) -> str:
         return git("symbolic-ref", "--short", "HEAD", cwd=self._bare(repo))
 
+    def hash_algorithm(self, repo: str) -> str:
+        return git("rev-parse", "--show-object-format", cwd=self._bare(repo))
+
     def branch(self, repo: str, branch: str):
         if self.fail_branch is not None:
             raise self.fail_branch

@@ -177,9 +177,11 @@ def test_v1_rules_never_merge(m):
 @pytest.mark.parametrize(
     ("kwargs", "match"),
     [
-        ({"sha": "abc1234"}, "40-character"),
-        ({"sha": "A" * 40}, "40-character"),
-        ({"sha": None}, "40-character"),
+        ({"sha": "abc1234"}, "40 hex digits, or 64"),
+        ({"sha": "A" * 40}, "40 hex digits, or 64"),
+        ({"sha": "a" * 50}, "40 hex digits, or 64"),
+        ({"sha": "A" * 64}, "40 hex digits, or 64"),
+        ({"sha": None}, "40 hex digits, or 64"),
         ({"number": 0}, "number"),
         ({"number": "7"}, "number"),
         ({"title": "a\nb"}, "title"),
@@ -192,6 +194,13 @@ def test_v1_rules_never_merge(m):
 )
 def test_bad_arguments(m, kwargs, match):
     refused(m, match, **kwargs)
+
+
+def test_a_full_sha256_commit_passes_the_argument_check(m):
+    with pytest.raises(Refused) as e:
+        merge(m, sha="a" * 64)
+    assert "hex digits" not in str(e.value)
+    assert f"not {'a' * 12}" in str(e.value)  # refused later: the pull request's head is another commit
 
 
 @pytest.mark.parametrize(

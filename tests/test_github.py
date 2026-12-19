@@ -640,6 +640,24 @@ def test_repo_reads_the_repository_and_404_is_none():
     assert make({("GET", "repos/me/gone"): 404}).repo("me/gone") is None
 
 
+@pytest.mark.parametrize("algorithm", ["sha1", "sha256"])
+def test_hash_algorithm_reads_its_own_endpoint(algorithm):
+    gh = make({("GET", "repos/me/app/hash-algorithm"): {"hash_algorithm": algorithm}})
+    assert gh.hash_algorithm("me/app") == algorithm
+    assert gh._opener.calls == [("GET", "repos/me/app/hash-algorithm", None)]
+
+
+@pytest.mark.parametrize("answer", [{"hash_algorithm": "md5"}, {}, ["sha1"]])
+def test_hash_algorithm_refuses_an_answer_that_names_none(answer):
+    with pytest.raises(Refused, match="GitHub named no hash algorithm for me/app"):
+        make({("GET", "repos/me/app/hash-algorithm"): answer}).hash_algorithm("me/app")
+
+
+def test_hash_algorithm_404_refuses():
+    with pytest.raises(Refused, match="404"):
+        make({("GET", "repos/me/app/hash-algorithm"): 404}).hash_algorithm("me/app")
+
+
 def test_repo_other_errors_refuse():
     with pytest.raises(Refused, match="500"):
         make({("GET", "repos/me/app"): 500}).repo("me/app")

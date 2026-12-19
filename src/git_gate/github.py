@@ -475,6 +475,14 @@ class GitHub:
         q = urllib.parse.quote(f"repo:{repo} is:{kind} {terms}".strip(), safe="")
         return self._request("GET", f"search/issues?q={q}&sort=updated&order=desc&per_page={per_page}")
 
+    def hash_algorithm(self, repo: str) -> str:
+        """The hash algorithm the repository stores objects in: sha1 or sha256."""
+        found = self._request("GET", f"repos/{repo}/hash-algorithm")
+        value = found.get("hash_algorithm") if isinstance(found, dict) else None
+        if value not in ("sha1", "sha256"):
+            raise Refused(f"GitHub named no hash algorithm for {repo}: {self._clean(str(value))}.")
+        return value
+
     def commit(self, repo: str, sha: str) -> dict | None:
         """A commit, or None when GitHub knows no commit by that (abbreviated) SHA."""
         return self._request("GET", f"repos/{repo}/commits/{self._segment(sha)}", absent=(404, 422))
