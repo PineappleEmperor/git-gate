@@ -274,6 +274,39 @@ class Mirror:
         args = ["rev-list", _oid(sha), *(["--not", _oid(base)] if base else [])]
         return self._git(repo, rules, args).stdout.split()
 
+    def commit_messages(
+        self, repo: str, sha: str, exclude: tuple[str | None, ...], rules: Rules
+    ) -> list[tuple[str, int, str]]:
+        """(sha, parent count, message) of the commits reachable from sha and from none of `exclude`, oldest first.
+
+        Reads the raw objects, so a message that is not UTF-8, or a header naming another
+        encoding, is refused here rather than decoded with replacements and checked as if it were text.
+        """
+        bases = tuple(_oid(b) for b in exclude if b)
+        shas = self._git(repo, rules, ["rev-list", "--reverse", _oid(sha), *_not(bases)]).stdout.split()
+        if not shas:
+            return []
+        # The text-mode pipe kept every raw byte as a surrogate, which encodes back to the original bytes.
+        raw = self._git(repo, rules, ["cat-file", "--batch"], stdin="\n".join(shas) + "\n").stdout
+        data = raw.encode("utf-8", "surrogateescape")
+        found, at = [], 0
+        for _ in shas:
+            end = data.index(b"\n", at)
+            name, _kind, size = data[at:end].decode("ascii").split(" ")  # rev-list names only commits
+            body = data[end + 1 : end + 1 + int(size)]
+            at = end + 1 + int(size) + 1  # the newline after each object
+            head, _, text = body.partition(b"\n\n")
+            lines = head.split(b"\n")
+            for line in lines:
+                if line.startswith(b"encoding ") and line[9:].strip().lower() not in (b"utf-8", b"utf8"):
+                    raise Refused(_not_utf8(name, "its encoding header names another encoding"))
+            try:
+                message = text.decode("utf-8")
+            except UnicodeDecodeError:
+                raise Refused(_not_utf8(name, "its message has bytes that are not UTF-8")) from None
+            found.append((name, sum(line.startswith(b"parent ") for line in lines), message))
+        return found
+
     def fork_point(self, repo: str, sha: str, default_tip: str | None, rules: Rules) -> str | None:
         """Where sha leaves the default branch: their merge-base, or None without a tip or common history."""
         return self.merge_base(repo, sha, default_tip, rules) if default_tip else None
@@ -523,6 +556,10 @@ def _handover_ref(ref: str) -> str:
     if not HANDOVER_REF.fullmatch(ref):
         raise Refused(f"{ref!r} is not a refs/gate/handover/<id> ref.")
     return ref
+
+
+def _not_utf8(sha: str, why: str) -> str:
+    return f"Not pushed: commit {sha[:12]} is not UTF-8 text ({why}). Re-make it with a UTF-8 message and push again."
 
 
 def _tail(text: str) -> str:

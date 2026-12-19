@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import NoReturn
 
-from git_gate import Refused, ci, ghpolicy, merge, reads, setup, writes
+from git_gate import Refused, ci, ghpolicy, merge, reads, setup, style, writes
 from git_gate.call import HIDDEN, RETIRED, TOOLS, audit, log_error
 from git_gate.config import REPO_RE, Rules, check_enabled, config_dir, load_rules, load_token, state_dir
 from git_gate.github import FromGitHub, GitHub
@@ -29,6 +29,7 @@ from git_gate.handover import Handover, Handovers
 from git_gate.mirror import MAX_HAVE, Mirror, Protected, comparison
 from git_gate.paths import copy_in, open_dir, read_workspace_file, require_absolute, write_out
 from git_gate.setup import Setups
+from git_gate.style import CommitStyle
 
 MAX_OUTPUT = 200_000
 MAX_BUNDLE = 512 << 20
@@ -340,6 +341,10 @@ class Gate:
                 found = self.mirror.protected_changes(repo, sha, remote, default_tip, patterns, rules)
                 if found.stale:
                     raise Refused(_stale_refusal(branch, default, found.stale))
+                warnings = []
+                if repo_rules.style or rules.ai_attribution == "refuse":
+                    added = self.mirror.commit_messages(repo, sha, (remote, default_tip), rules)
+                    warnings = _check_messages(repo, repo_rules.style, rules.ai_attribution == "refuse", added)
                 reasons = [protected] if protected else []
                 advice = []
                 lease = None
@@ -377,7 +382,7 @@ class Gate:
             lines.append(f"Open a pull request: https://github.com/{repo}/compare/{q(default)}...{q(branch)}")
         if repo_rules.push_deploys:
             lines.append("This push deploys.")
-        return "\n".join(lines)
+        return "\n".join(lines + warnings)
 
     def _hand_over(
         self, rules: Rules, repo: str, branch: str, sha: str, base: str | None, lease: str | None,
@@ -743,6 +748,37 @@ def _note(**fields) -> None:
 def _note_polls(polls: int, waited: float) -> None:
     """A CI tool's GitHub polls and seconds slept between them, for its audit line."""
     _note(polls=polls, waited_s=round(waited))
+
+
+def _check_messages(
+    repo: str, commit_style: CommitStyle | None, refuse_attribution: bool, added: list[tuple[str, int, str]]
+) -> list[str]:
+    """Refuse the push if an added commit breaks the style or credits an AI tool; else its warning lines.
+
+    Merge commits (more than one parent) are skipped.
+    """
+    broken, warnings = [], []
+    for sha, parents, text in added:
+        if parents > 1:
+            continue
+        head, _ = style.split(text)
+        problems, soft = [], []
+        if commit_style:
+            problems, soft = style.subject(head, commit_style.commit_types, commit_style, commit=True)
+            problems += style.message(text, commit_style)
+        if refuse_attribution:
+            problems += [f'credits an AI tool: "{line}"' for line in style.attribution(text)]
+        if problems:
+            broken.append(f"  {sha[:12]} {style.quote(head)}: {'; '.join(problems)}")
+        if soft:
+            warnings.append(f"Warning: {sha[:12]} {style.quote(head)}: {'; '.join(soft)}")
+    if broken:
+        rule = f'commit style "{commit_style.name}"' if commit_style else "ai_attribution rule"
+        raise Refused(
+            f"Not pushed: {len(broken)} commit(s) break {repo}'s {rule}:\n" + "\n".join(broken)
+            + "\nNone of these commits is on GitHub yet: reword them locally and push again."
+        )  # fmt: skip
+    return warnings
 
 
 def _stale_refusal(branch: str, default: str, stale: tuple[str, ...]) -> str:
