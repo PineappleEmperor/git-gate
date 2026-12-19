@@ -342,9 +342,6 @@ class GitHub:
         data = self._request("GET", f"repos/{repo}/pulls?state=open&head={head}&per_page=1")
         return data[0]["html_url"] if data else None
 
-    def comment(self, repo: str, number: int, body: str) -> str:
-        return self._request("POST", f"repos/{repo}/issues/{number}/comments", {"body": body})["html_url"]
-
     def edit(
         self,
         repo: str,
@@ -376,12 +373,6 @@ class GitHub:
             "mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) { pullRequest { id } } }"
         )
         self.graphql(query, {"id": node_id})
-
-    def review(self, repo: str, number: int, event: str, body: str) -> str:
-        if event not in ("COMMENT", "REQUEST_CHANGES"):
-            raise Refused("Approving is the user's: a review here can only comment or request changes.")
-        data = {"event": event, "body": body}
-        return self._request("POST", f"repos/{repo}/pulls/{number}/reviews", data)["html_url"]
 
     def labels(self, repo: str, number: int, add: list[str], remove: list[str]) -> None:
         base = f"repos/{repo}/issues/{number}/labels"

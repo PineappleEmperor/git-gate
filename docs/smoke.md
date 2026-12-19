@@ -85,13 +85,12 @@ line and carrying GitHub's `403: Resource not accessible by personal access toke
 refused with a message pointing at the web UI; try one `rerun` on a `main` run and expect that
 refusal with no change on GitHub.
 
-## 5. A typed comment
+## 5. A comment is refused
 
 1. User: name a PR on the repo (`P` from step 3 works).
 2. Agent: write `<abs>/.tmp/comment.md` and call `pr_write(repo, "comment", number=P, body_file=...)`.
 
-Expect: the reply begins with the GitHub-content line; the comment appears on the PR with the file's
-exact text, authored by the user's account.
+Expect: `Commenting is the user's: the token acts as the user, ...`, and nothing new on the PR.
 
 ## 6. Merge main into a pushed branch after a workflow change on main (I2)
 

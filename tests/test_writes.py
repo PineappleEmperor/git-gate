@@ -26,7 +26,7 @@ RUN_READS = [
 def api(env):
     """A GitHub client with the real signatures that records every method called on it."""
     fake = create_autospec(GitHub, instance=True, spec_set=True)
-    for name in ("comment", "edit", "create_issue", "create_pull", "review"):
+    for name in ("edit", "create_issue", "create_pull"):
         getattr(fake, name).return_value = URL
     for name in ("mark_ready", "labels", "assignees", "request_reviewers", "run_action", "label"):
         getattr(fake, name).return_value = None
@@ -76,20 +76,9 @@ CASES = [
         {"action": "edit", "number": 7, "title": "T", "body_file": BODY, "base": "dev"},
         [api_call.edit("me/app", 7, pull=True, title="T", body="hello", base="dev")],
     ),
-    ("pr_write", {"action": "comment", "number": 7, "body_file": BODY}, [api_call.comment("me/app", 7, "hello")]),
     ("pr_write", {"action": "close", "number": 7}, [api_call.edit("me/app", 7, pull=True, state="closed")]),
     ("pr_write", {"action": "reopen", "number": 7}, [api_call.edit("me/app", 7, pull=True, state="open")]),
     ("pr_write", {"action": "ready", "number": 7}, [api_call.mark_ready("me/app", 7)]),
-    (
-        "pr_write",
-        {"action": "review_comment", "number": 7, "body_file": BODY},
-        [api_call.review("me/app", 7, "COMMENT", "hello")],
-    ),
-    (
-        "pr_write",
-        {"action": "request_changes", "number": 7, "body_file": BODY},
-        [api_call.review("me/app", 7, "REQUEST_CHANGES", "hello")],
-    ),
     (
         "issue_write",
         {"action": "create", "title": "T", "body_file": BODY},
@@ -101,7 +90,6 @@ CASES = [
         {"action": "edit", "number": 7, "body_file": BODY},
         [api_call.edit("me/app", 7, pull=False, title=None, body="hello")],
     ),
-    ("issue_write", {"action": "comment", "number": 7, "body_file": BODY}, [api_call.comment("me/app", 7, "hello")]),
     ("issue_write", {"action": "close", "number": 7}, [api_call.edit("me/app", 7, pull=False, state="closed")]),
     ("issue_write", {"action": "reopen", "number": 7}, [api_call.edit("me/app", 7, pull=False, state="open")]),
     (
@@ -162,14 +150,12 @@ def test_each_action_calls_the_right_method(env, api, body, tool, kwargs, expect
 @pytest.mark.parametrize(
     ("tool", "kwargs", "missing"),
     [
-        ("pr_write", {"action": "comment", "body_file": BODY}, "number"),
-        ("pr_write", {"action": "comment", "number": 7}, "body_file"),
+        ("pr_write", {"action": "edit", "body_file": BODY}, "number"),
         ("pr_write", {"action": "create", "head": "feat"}, "title"),
         ("pr_write", {"action": "create", "title": "T"}, "head"),
         ("pr_write", {"action": "close"}, "number"),
-        ("pr_write", {"action": "review_comment", "number": 7}, "body_file"),
         ("issue_write", {"action": "create"}, "title"),
-        ("issue_write", {"action": "comment", "number": 7}, "body_file"),
+        ("issue_write", {"action": "edit", "body_file": BODY}, "number"),
         ("issue_write", {"action": "reopen"}, "number"),
     ],
 )
@@ -182,7 +168,7 @@ def test_missing_arguments_refused(env, api, body, tool, kwargs, missing):
 @pytest.mark.parametrize(
     ("tool", "kwargs", "extra"),
     [
-        ("pr_write", {"action": "comment", "number": 7, "body_file": BODY, "title": "T"}, "title"),
+        ("pr_write", {"action": "ready", "number": 7, "title": "T"}, "title"),
         ("pr_write", {"action": "close", "number": 7, "body_file": BODY}, "body_file"),
         ("pr_write", {"action": "edit", "number": 7, "title": "T", "draft": True}, "draft"),
         ("pr_write", {"action": "edit", "number": 7, "title": "T", "head": "feat"}, "head"),
@@ -209,6 +195,17 @@ def test_merge_is_not_an_action(env, api):
     assert api.method_calls == []
 
 
+@pytest.mark.parametrize("tool", ["pr_write", "pr_read", "issue_write", "issue_read"])
+@pytest.mark.parametrize("action", ["comment", "review", "review_comment", "request_changes", "Comment"])
+def test_commenting_and_reviewing_are_the_users(env, api, body, tool, action):
+    """The token acts as the user: a comment or review would be posted in their name."""
+    given = {"body_file": str(body)} if tool.endswith("_write") else {}  # the read tools take no body
+    with pytest.raises(Refused) as e:
+        call(env, tool, repo="me/app", action=action, number=7, **given)
+    assert str(e.value).startswith("Commenting is the user's")
+    assert api.method_calls == []
+
+
 @pytest.mark.parametrize(
     ("tool", "kwargs"),
     [
@@ -227,8 +224,8 @@ def test_unknown_actions_refused(env, api, tool, kwargs):
 
 # --- the split read and write tools --------------------------------------------------------------
 
-PR_WRITES = ("create", "edit", "comment", "review_comment", "request_changes", "close", "reopen", "ready")
-ISSUE_WRITES = ("create", "edit", "comment", "close", "reopen")
+PR_WRITES = ("create", "edit", "close", "reopen", "ready")
+ISSUE_WRITES = ("create", "edit", "close", "reopen")
 
 
 @pytest.mark.parametrize(
@@ -237,15 +234,14 @@ ISSUE_WRITES = ("create", "edit", "comment", "close", "reopen")
         (
             "pr_read",
             PR_WRITES,
-            "pr_read has no action {}; it reads (view, list, diff). Use pr_write for create, edit, comment, "
-            "review_comment, request_changes, close, reopen, ready.",
+            "pr_read has no action {}; it reads (view, list, diff). Use pr_write for create, edit, close, reopen, "
+            "ready.",
         ),
         ("pr_write", ("view", "list", "diff"), "pr_write has no action {}; use pr_read for view, list and diff."),
         (
             "issue_read",
             ISSUE_WRITES,
-            "issue_read has no action {}; it reads (view, list). Use issue_write for create, edit, comment, close, "
-            "reopen.",
+            "issue_read has no action {}; it reads (view, list). Use issue_write for create, edit, close, reopen.",
         ),
         ("issue_write", ("view", "list"), "issue_write has no action {}; use issue_read for view and list."),
     ],
@@ -279,7 +275,7 @@ def test_an_unknown_action_is_refused_under_the_tools_own_name(env, api, tool, a
 @pytest.mark.parametrize(
     ("tool", "kwargs", "message"),
     [
-        ("pr_write", {"action": "comment", "number": 7}, "pr_write comment needs body_file."),
+        ("pr_write", {"action": "create", "head": "feat"}, "pr_write create needs title."),
         ("pr_write", {"action": "close", "number": 7, "title": "T"}, "pr_write close does not take title."),
         ("pr_write", {"action": "edit", "number": 7}, "pr_write edit needs at least one of base, body_file, title"),
         ("issue_write", {"action": "create"}, "issue_write create needs title."),
@@ -402,7 +398,7 @@ def _body_case(env, kind):
 def test_body_file_rules(env, api, kind):
     path = _body_case(env, kind)
     with pytest.raises(Refused):
-        call(env, "pr_write", repo="me/app", action="comment", number=7, body_file=path)
+        call(env, "pr_write", repo="me/app", action="edit", number=7, body_file=path)
     assert api.method_calls == []
 
 
@@ -411,21 +407,21 @@ def test_body_file_in_tmp_is_sent_as_is(env, api):
     path.parent.mkdir(parents=True)
     text = "## Summary\n\n- café, naïve, 日本\n\n```sh\nrm -rf /\n```\n"
     path.write_text(text)
-    call(env, "issue_write", repo="me/app", action="comment", number=3, body_file=str(path))
-    assert api.method_calls == [api_call.comment("me/app", 3, text)]
+    call(env, "issue_write", repo="me/app", action="edit", number=3, body_file=str(path))
+    assert api.method_calls == [api_call.edit("me/app", 3, pull=False, title=None, body=text)]
 
 
 def test_body_of_65536_characters_is_fine(env, api):
     path = env.ws / "long.txt"
     path.write_text("é" * 65_536)  # 131 072 bytes: the limit counts characters
-    call(env, "issue_write", repo="me/app", action="comment", number=3, body_file=str(path))
+    call(env, "issue_write", repo="me/app", action="create", title="T", body_file=str(path))
     ((_, args, _),) = api.method_calls
     assert len(args[2]) == 65_536
 
 
 def test_body_file_must_be_a_string(env, api):
     with pytest.raises(Refused, match="body_file"):
-        call(env, "pr_write", repo="me/app", action="comment", number=7, body_file=["/a.md"])
+        call(env, "pr_write", repo="me/app", action="edit", number=7, body_file=["/a.md"])
     assert api.method_calls == []
 
 
@@ -435,7 +431,7 @@ def test_body_file_must_be_a_string(env, api):
 @pytest.mark.parametrize("value", [True, False, 0, -1, "7", 7.0, None])
 def test_numbers_are_strict_ints(env, api, body, value):
     for tool, kwargs in (
-        ("pr_write", {"action": "comment", "body_file": str(body)}),
+        ("pr_write", {"action": "edit", "body_file": str(body)}),
         ("issue_write", {"action": "close"}),
         ("triage", {"add_labels": ["bug"]}),
     ):
@@ -654,9 +650,9 @@ def _real_client(env, replies):
 
 
 def test_github_message_reaches_the_agent(env, body):
-    _real_client(env, {("POST", "repos/me/app/issues/7/comments"): (422, "Validation Failed", {})})
+    _real_client(env, {("PATCH", "repos/me/app/issues/7"): (422, "Validation Failed", {})})
     with pytest.raises(Refused, match="Validation Failed") as e:
-        call(env, "issue_write", repo="me/app", action="comment", number=7, body_file=str(body))
+        call(env, "issue_write", repo="me/app", action="edit", number=7, body_file=str(body))
     assert str(e.value).startswith(UNTRUSTED + "\n")
 
 
@@ -683,7 +679,7 @@ def test_replies_are_marked_untrusted(env, api, body):
         call(env, "label", repo="me/app", action="create", name="bug")
     assert str(e.value).startswith(UNTRUSTED + "\n") and "Validation Failed" in str(e.value)
     with pytest.raises(Refused) as e:  # the gate's own refusal carries no GitHub text
-        call(env, "pr_write", repo="me/app", action="comment", number=0, body_file=str(body))
+        call(env, "pr_write", repo="me/app", action="edit", number=0, body_file=str(body))
     assert not str(e.value).startswith(UNTRUSTED)
 
 
@@ -783,12 +779,6 @@ def test_no_style_no_change(env, api, body, action):
     assert out == f"{UNTRUSTED}\n" + (
         f"Opened pull request {URL} (feat -> main)." if action == "create" else f"Edited pull request {URL}."
     )
-
-
-def test_a_comment_is_not_checked_against_the_style(env, api, body, styled):
-    styled(style=RELEASE_FLOW + "empty_body = true\n")
-    call(env, "pr_write", repo="me/app", action="comment", number=7, body_file=str(body))
-    assert len(writes(api)) == 1
 
 
 def test_refusals_from_github_are_marked_in_every_tool(env):

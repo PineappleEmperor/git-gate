@@ -142,15 +142,17 @@ or `.txt` file under the rules above (never a literal string, never `--body`).
 |---|---|
 | `gh pr create --title T --body-file F [--base B] [--draft]` | `pr_write(repo, "create", title=T, body_file=F, base=B, head=<branch>, draft=...)` |
 | `gh pr edit N --title T --body-file F --base B` | `pr_write(repo, "edit", number=N, title=T, body_file=F, base=B)` |
-| `gh pr comment N --body-file F` | `pr_write(repo, "comment", number=N, body_file=F)` |
 | `gh pr close N` / `gh pr reopen N` / `gh pr ready N` | `pr_write(repo, "close" \| "reopen" \| "ready", number=N)` |
-| `gh pr review N --comment --body-file F` | `pr_write(repo, "review_comment", number=N, body_file=F)` |
-| `gh pr review N --request-changes --body-file F` | `pr_write(repo, "request_changes", number=N, body_file=F)` |
+| `gh pr comment`, `gh pr review`, `gh issue comment` | None: the user's (below). Delete the instruction. |
 | `--add-label`, `--remove-label`, `--add-assignee`, `--remove-assignee`, `--add-reviewer`, `--remove-reviewer` on `pr edit` or `issue edit` | `triage(repo, N, add_labels=[...], remove_labels=[...], add_assignees=[...], remove_assignees=[...], add_reviewers=[...], remove_reviewers=[...])` |
 | `gh label create` / `gh label edit` | `label(repo, "create" \| "edit", name, color=, description=, new_name=)` |
 
-Two kinds of write are the user's, not an agent's, so skills give agents no recipe for them:
+Three kinds of write are the user's, not an agent's, so skills give agents no recipe for them:
 
+- **Comments and reviews.** Agents never comment on a pull request or issue, and never post a
+  review. The token acts as the user, so a comment goes out in their name. The gate has no action
+  for it and refuses `comment`, `review`, `review_comment` and `request_changes`. Skill text that
+  says to comment on a PR becomes "put it in your reply to the user".
 - **Issues.** Agents do not create, edit, comment on, close or reopen issues: open work and
   decisions go in session memory. The gate's token reads issues only, so an `issue_write` call is
   refused with GitHub's 403. Issue reads (`view`, `list`, search) work.
@@ -195,8 +197,9 @@ is not run expires after 14 days.
 
 ## Approval and merge are the user's
 
-Agents open PRs and may comment, request changes and mark them ready. They do not approve (the token
-acts as the user, so an approval would count as the user's own review), and they do not tag or release.
+Agents open PRs and may edit, close, reopen and mark them ready. They do not comment, review or
+approve (the token acts as the user, so any of these would count as the user's own), and they do not
+tag or release.
 They merge only when the session lists `pr_merge`, which the user switches on for a few private repos;
 skills never tell agents to ask for it. Skill text that says "merge when green" becomes "tell the user it
 is ready to merge, or merge it with `pr_merge` if the session has it".

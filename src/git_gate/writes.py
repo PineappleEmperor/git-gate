@@ -3,7 +3,8 @@
 Each tool takes named, checked parameters and calls one `GitHub` method per change. Every
 argument is checked before the first call that writes, so a refusal never follows a partial write.
 Approving is not an action: the token acts as the user, so it would be the user signing off their own
-agent's work. Merging is not one either: it has a tool of its own (`merge.py`), which the user switches on.
+agent's work. Nor is commenting, on a pull request or an issue, or posting a review: it would be posted
+in the user's name. Merging is not one either: it has a tool of its own (`merge.py`), which the user switches on.
 """
 
 import fnmatch
@@ -30,9 +31,6 @@ COLOR = re.compile(r"[0-9a-fA-F]{6}")
 PR_ACTIONS = {
     "create": ({"title", "head"}, {"body_file", "base", "draft"}, set()),
     "edit": ({"number"}, {"title", "body_file", "base"}, {"title", "body_file", "base"}),
-    "comment": ({"number", "body_file"}, set(), set()),
-    "review_comment": ({"number", "body_file"}, set(), set()),
-    "request_changes": ({"number", "body_file"}, set(), set()),
     "close": ({"number"}, set(), set()),
     "reopen": ({"number"}, set(), set()),
     "ready": ({"number"}, set(), set()),
@@ -40,7 +38,6 @@ PR_ACTIONS = {
 ISSUE_ACTIONS = {
     "create": ({"title"}, {"body_file"}, set()),
     "edit": ({"number"}, {"title", "body_file"}, {"title", "body_file"}),
-    "comment": ({"number", "body_file"}, set(), set()),
     "close": ({"number"}, set(), set()),
     "reopen": ({"number"}, set(), set()),
 }
@@ -50,7 +47,15 @@ LABEL_ACTIONS = {
 }
 RUN_EVENTS = {"push", "pull_request"}  # runs tied to a branch; others may be deploys, schedules or forks' code
 RUN_ACTIONS = {"rerun": "Reran", "rerun_failed": "Reran the failed jobs of", "cancel": "Cancelled"}
+COMMENTING = (
+    "Commenting is the user's: the token acts as the user, so a comment or review here would be posted in "
+    "their name. Put what you would have said in your reply to the user."
+)
 NOT_ACTIONS = {
+    "comment": COMMENTING,
+    "review": COMMENTING,
+    "review_comment": COMMENTING,
+    "request_changes": COMMENTING,
     "approve": "Approving is the user's: the token acts as the user, so an approval here would be the user "
     "signing off their own agent's work. Ask the user to review the pull request on GitHub.",
     "merge": "Merging is not one of this tool's actions. Unless a tool in your list merges, it is the user's: ask "
@@ -302,13 +307,8 @@ def pr(
     if action in STATES:
         url = api.edit(repo, n, pull=True, state=STATES[action])
         return f"{'Closed' if action == 'close' else 'Reopened'} pull request {url}."
-    if action == "ready":
-        api.mark_ready(repo, n)
-        return f"Marked pull request #{n} of {repo} ready for review."
-    if action == "comment":
-        return f"Commented on pull request #{n}: {api.comment(repo, n, body)}"
-    event = "COMMENT" if action == "review_comment" else "REQUEST_CHANGES"
-    return f"Posted a review ({event.lower().replace('_', ' ')}) on #{n}: {api.review(repo, n, event, body)}"
+    api.mark_ready(repo, n)  # ready: the last action left
+    return f"Marked pull request #{n} of {repo} ready for review."
 
 
 def issue(
@@ -338,10 +338,8 @@ def issue(
         return f"Opened issue {api.create_issue(repo, title, body or '')}."
     if action == "edit":
         return f"Edited issue {api.edit(repo, n, pull=False, title=title, body=body)}."
-    if action in STATES:
-        url = api.edit(repo, n, pull=False, state=STATES[action])
-        return f"{'Closed' if action == 'close' else 'Reopened'} issue {url}."
-    return f"Commented on issue #{n}: {api.comment(repo, n, body)}"
+    url = api.edit(repo, n, pull=False, state=STATES[action])
+    return f"{'Closed' if action == 'close' else 'Reopened'} issue {url}."
 
 
 def triage(
