@@ -627,9 +627,12 @@ class GitHub:
         """The repository, or None when there is none (or the token may not see it)."""
         return self._request("GET", f"repos/{repo}", absent=(404,))
 
-    def create_user_repo(self, name: str, description: str) -> None:
-        """A public, empty repository under the token's user, Issues on."""
+    def create_user_repo(self, name: str, description: str, hash_algorithm: str | None = None) -> None:
+        """A public, empty repository under the token's user, Issues on. `hash_algorithm` (sha1 or sha256)
+        is sent only when given; GitHub fixes it at creation."""
         data = {"name": name, "description": description, "has_issues": True, "auto_init": False, "private": False}
+        if hash_algorithm is not None:
+            data["hash_algorithm"] = hash_algorithm
         self._request("POST", "user/repos", data)
 
     def edit_repo(self, repo: str, *, description: str | None = None, has_issues: bool | None = None) -> None:

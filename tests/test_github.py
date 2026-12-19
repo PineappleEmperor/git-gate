@@ -674,6 +674,23 @@ ADMIN_CASES = [
             )
         ],
     ),
+    (
+        lambda g: g.create_user_repo("app", "An app", hash_algorithm="sha256"),
+        [
+            (
+                "POST",
+                "user/repos",
+                {
+                    "name": "app",
+                    "description": "An app",
+                    "has_issues": True,
+                    "auto_init": False,
+                    "private": False,
+                    "hash_algorithm": "sha256",
+                },
+            )
+        ],
+    ),
     (lambda g: g.edit_repo("me/app", description="d"), [("PATCH", "repos/me/app", {"description": "d"})]),
     (lambda g: g.edit_repo("me/app", has_issues=True), [("PATCH", "repos/me/app", {"has_issues": True})]),
     (

@@ -598,24 +598,29 @@ class Gate:
     def repo_setup(
         self, rules: Rules, token: str, repo: str, description: str, topics: list[str], ruleset_file: str,
         bundle: str | None = None, secrets: list[str] | None = None, policy_file: str | None = None,
+        hash_algorithm: str | None = None,
     ) -> str:  # fmt: skip
         """Record a repository's settings for the user to apply with `gitgatesetup <id>`; no GitHub call.
 
-        With a bundle, the first `main` is kept as an ordinary push handover, as `push` keeps a refused one.
+        With a bundle, the first `main` is kept as an ordinary push handover, as `push` keeps a refused one,
+        and the repository's hash algorithm is the bundle's; `hash_algorithm`, when given, must match it.
         """
         rules.require_write(repo)
         description = setup.check_description(description)
         topic_tuple = setup.check_topics(topics)
         secret_names = setup.check_secrets(secrets)
+        algorithm = setup.check_hash_algorithm(hash_algorithm)
         ruleset = setup.check_ruleset(read_workspace_file(rules, ruleset_file, "ruleset"), ruleset_file)
         policy = self._read_policy(rules, policy_file) if policy_file is not None else None
-        kept = self._keep_first_push(rules, repo, bundle) if bundle is not None else None
+        kept = None
+        if bundle is not None:
+            kept, algorithm = self._keep_first_push(rules, repo, bundle, algorithm)
         handover = kept.id if kept else None
         try:
             created = kept.created if kept else None  # a request expires no later than its first push
             request = Setups(self.state, self.clock).create(
                 repo, description, topic_tuple, ruleset, policy=policy, handover=handover, secrets=secret_names,
-                created=created,
+                created=created, hash_algorithm=algorithm,
             )  # fmt: skip
         except BaseException:
             if kept:
@@ -640,11 +645,19 @@ class Gate:
     def _read_policy(rules: Rules, policy_file: str) -> dict:
         return setup.check_policy(read_workspace_file(rules, policy_file, "policy"), policy_file)
 
-    def _keep_first_push(self, rules: Rules, repo: str, bundle: str) -> Handover:
-        """Keep the bundle's `main` as a handover; the repo may not exist on GitHub, so nothing is synced."""
+    def _keep_first_push(self, rules: Rules, repo: str, bundle: str, algorithm: str | None) -> tuple[Handover, str]:
+        """Keep the bundle's `main` as a handover; the repo may not exist on GitHub, so nothing is synced.
+        Returns the handover and the bundle's hash algorithm, which must be `algorithm` when that is given."""
         with self._staged("setup") as staged:
             copy_in(rules, bundle, staged, MAX_BUNDLE, "bundle")
+            held = self.mirror.bundle_algorithm(staged, rules)
+            if algorithm is not None and held != algorithm:
+                raise Refused(
+                    f"hash_algorithm is {algorithm}, but the bundle holds {held} commits. Make main in a "
+                    f"repository made with git init --object-format={algorithm}, or leave hash_algorithm out."
+                )
             with self.mirror.lock(repo):
+                self.mirror.use_algorithm(repo, held, rules)
                 sha = self.mirror.import_bundle(repo, staged, "main", rules, complete=True)
                 patterns = rules.repo(repo).handover_paths
                 found = self.mirror.protected_changes(repo, sha, None, None, patterns, rules)
@@ -657,7 +670,7 @@ class Gate:
                 except BaseException:
                     self.handovers.close(h.id)
                     raise
-        return h
+        return h, held
 
     def _discard_first_push(self, rules: Rules, repo: str, h: Handover) -> None:
         """Close a first push that kept but whose setup request was never recorded, and drop its ref."""

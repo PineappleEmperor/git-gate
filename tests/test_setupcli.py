@@ -68,8 +68,10 @@ class FakeGitHub:
     """Stands in for GitHub: keeps a live repository that the writes change, records every call."""
 
     def __init__(
-        self, *, login="me", repo=None, topics=(), graph=False, branch=True, rulesets=(), checks=(), policies=()
-    ):
+        self, *, login="me", repo=None, topics=(), graph=False, branch=True, rulesets=(), checks=(), policies=(),
+        algorithm="sha1",
+    ):  # fmt: skip
+        self.algorithm = algorithm  # the live repository's hash algorithm
         self.live_policies = [copy.deepcopy(p) for p in policies]
         self.login = login
         self.live = repo
@@ -106,11 +108,16 @@ class FakeGitHub:
             live["default_branch"] = self.default_branch
         return live
 
-    def create_user_repo(self, name, description):
-        self._call("create_user_repo", name, description)
+    def create_user_repo(self, name, description, hash_algorithm=None):
+        self._call("create_user_repo", name, description, *([hash_algorithm] if hash_algorithm else []))
         self.live = {"full_name": f"{self.login}/{name}", "description": description, "has_issues": True,
                      "default_branch": "main"}  # fmt: skip
         self.has_branch = False
+        self.algorithm = hash_algorithm or "sha1"
+
+    def hash_algorithm(self, repo):
+        self._call("hash_algorithm", repo)
+        return self.algorithm
 
     def edit_repo(self, repo, *, description=None, has_issues=None):
         self._call("edit_repo", repo, description, has_issues)
@@ -921,6 +928,77 @@ def test_existing_main_is_never_pushed(setups):
     assert "→ push" not in out
     assert kept.pushes == [] and kept.screens == []
     assert gh.writes() == [("create_ruleset", REPO, RULESET)]
+
+
+# --- hash algorithm ------------------------------------------------------------------------------
+
+
+def test_sha256_repo_is_created_with_it_and_its_first_push_lands(setups, dirs):
+    create(setups, handover=7, hash_algorithm="sha256")
+    gh = FakeGitHub(repo=None)
+    kept = FakeKept(gh)
+    code, out = run(["1"], gh, kept=kept)
+    assert code == 0, out
+    assert f"  repository: absent (or not visible to the setup app) → create public {REPO} (sha256)" in out
+    assert [c for c in gh.calls if c[0] in WRITES | {"push"}][:2] == [
+        ("create_user_repo", "app", DESCRIPTION, "sha256"),
+        ("set_topics", REPO, TOPICS),
+    ]
+    assert kept.pushes == [7]
+    assert ("hash_algorithm", REPO) in gh.calls  # read back once the repository exists
+    assert "Done. Setup 1 is closed." in out
+
+
+def test_without_a_hash_algorithm_github_picks_it_and_it_is_never_read(setups):
+    create(setups)
+    gh = all_set()
+    code, out = run(["1"], gh)
+    assert code == 0, out
+    assert "hash algorithm" not in out
+    assert ("hash_algorithm", REPO) not in gh.calls
+
+
+def test_existing_repo_with_the_requested_algorithm_is_set(setups):
+    create(setups, hash_algorithm="sha256")
+    code, out = run(["1"], all_set(algorithm="sha256"))
+    assert code == 0, out
+    assert "  hash algorithm: already set" in out
+
+
+def test_existing_repo_with_the_other_algorithm_stays_open_and_main_is_not_pushed(setups):
+    create(setups, handover=7, hash_algorithm="sha256")
+    gh = all_set(algorithm="sha1", branch=False, rulesets=[])
+    kept = FakeKept(gh)
+    code, out = run(["1"], gh, kept=kept)
+    assert code == 1, out
+    assert "  hash algorithm: sha1, not sha256; GitHub cannot change it after creation" in out
+    assert "  main: not pushed: its commits are sha256, the repository's are not" in out
+    assert kept.pushes == [] and kept.screens == []
+    assert "Not done yet:" in out
+    assert setups.open() != []
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_an_unreadable_hash_algorithm_is_named_and_main_still_goes_out(setups, status):
+    create(setups, handover=7, hash_algorithm="sha256")
+    gh = all_set(branch=False, rulesets=[])
+    gh.fail["hash_algorithm"] = GitHubError(f"GitHub GET returned {status}: nope", status, {})
+    kept = FakeKept(gh)
+    code, out = run(["1"], gh, kept=kept)
+    assert code == 1, out
+    assert f"  hash algorithm: unreadable by the setup app ({status}); the app may lack a permission" in out
+    assert kept.pushes == [7]
+    assert setups.open() != []
+
+
+def test_other_hash_algorithm_errors_refuse_the_run(setups):
+    create(setups, hash_algorithm="sha256")
+    gh = all_set()
+    gh.fail["hash_algorithm"] = GitHubError("GitHub GET returned 500: boom", 500, {})
+    code, out = run(["1"], gh)
+    assert code == 1
+    assert "500" in out
+    assert gh.writes() == []
 
 
 def test_failed_push_keeps_the_setup_open(setups, dirs):

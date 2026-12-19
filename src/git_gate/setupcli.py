@@ -41,7 +41,7 @@ HANGUPS = (signal.SIGHUP, signal.SIGTERM)  # end a run as Ctrl-C does
 SWAPPING = {*HANGUPS, signal.SIGINT}  # held back while the hangup handlers go in or come out
 LAPSE = 300  # seconds before a setup's expiry from which its gone handover counts as expired, not pushed
 POLICY = "Actions policy"
-POLICY_UNREADABLE = (403, 404)  # a policy read the setup app is refused: the item is left, the run goes on
+POLICY_UNREADABLE = (403, 404)  # a policy or hash-algorithm read the app is refused: the item is left, the run goes on
 
 
 @dataclass
@@ -407,16 +407,26 @@ def _survey(
     live = gh.repo(repo)
     if s.policy_only:
         return _survey_policy_only(gh, s, live, out, accepted)
+    differs = False  # the existing repository's hash algorithm is not the request's
     if live is None:
         name = repo.split("/")[1]
         create = functools.partial(gh.create_user_repo, name, s.description)
-        out.items.append(Item("repository", f"absent (or not visible to the setup app) → create public {repo}", create))
+        algorithm = ""
+        if s.hash_algorithm is not None:
+            create = functools.partial(create, hash_algorithm=s.hash_algorithm)
+            algorithm = f" ({s.hash_algorithm})"
+        out.items.append(
+            Item("repository", f"absent (or not visible to the setup app) → create public {repo}{algorithm}", create)
+        )
         # The repo is created with the description and Issues on, so those two are not sent again.
         out.items.append(Item("description", f"(none) → {_quote(s.description)}"))
         out.items.append(Item("Issues", "off → on"))
         topics, graph = [], False
     else:
         out.items.append(Item("repository", SET))
+        if s.hash_algorithm is not None:
+            item, differs = _hash_algorithm(gh, s)
+            out.items.append(item)
         description = live.get("description") or ""
         out.items.append(_item("description", description == s.description, _quote(description), _quote(s.description),
                                lambda: gh.edit_repo(repo, description=s.description)))  # fmt: skip
@@ -428,6 +438,8 @@ def _survey(
                            lambda: gh.set_topics(repo, s.topics)))  # fmt: skip
     out.items.append(_graph(gh, repo, graph, accepted))
     first = _first_push(gh, s, live, kept, say, out)
+    if first and first.apply and differs:
+        first = Item(FIRST, f"not pushed: its commits are {s.hash_algorithm}, the repository's are not")
     if first:
         out.items.append(first)
     # A setup expires with its handover, so a gone handover of a setup about to expire may have expired.
@@ -603,6 +615,22 @@ def _policy_removed(have: dict, want: dict) -> str:
     gone += [f'workflow "{_clean(p)}"' for p in _workflows(have, "include") if p not in files]
     gone += [f'excluded "{_clean(p)}"' for p in _workflows(have, "exclude")]
     return ", ".join(gone)
+
+
+def _hash_algorithm(gh: GitHub, s: SetupRequest) -> tuple[Item, bool]:
+    """The existing repository's hash algorithm against the request's, and whether they differ. GitHub
+    fixes it at creation, so a difference has no fix here: the item stays unset and the setup stays open.
+    A 403 or 404 leaves it unread (GitHub's docs name no permission for it), and does not count as differing."""
+    try:
+        have = gh.hash_algorithm(s.repo)
+    except GitHubError as e:
+        if e.status not in POLICY_UNREADABLE:
+            raise
+        return Item("hash algorithm", f"unreadable by the setup app ({e.status}); the app may lack a permission"), False
+    if have == s.hash_algorithm:
+        return Item("hash algorithm", SET), False
+    line = f"{_clean(have)}, not {s.hash_algorithm}; GitHub cannot change it after creation"
+    return Item("hash algorithm", line), True
 
 
 def _first_push(gh: GitHub, s: SetupRequest, live: dict | None, kept: KeptPushes, say, seen: Survey) -> Item | None:
