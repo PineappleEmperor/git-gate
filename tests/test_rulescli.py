@@ -454,6 +454,81 @@ def test_no_ci_needs_a_repo_name(cfg):
     assert code == 1 and "@pineapple" in out
 
 
+STYLED = (
+    'ai_attribution = "refuse"\n'
+    + PINEAPPLE
+    + '[repos."me/core"]\ncommit_style = "release-flow"\n'
+    + '[repos."me/crown"]\ncommit_style = "loose"\n'
+    + '[commit_styles.release-flow]\nbody = "trailers"\nrefuse_words = ["so", "because"]\n'
+    + 'commit_types = ["feat", "fix", "docs"]\nmax_length = 72\nlowercase = true\n'
+    + '[commit_styles.loose]\ncommit_types = ["wip"]\n'
+)
+
+
+def test_render_keeps_commit_styles(cfg):
+    write(cfg, STYLED)
+    before = load_rules(cfg)
+    data = tomllib.loads((cfg / "rules.toml").read_text())
+    text = rulescli.render(data)
+    assert text.index("[repos.") < text.index("[commit_styles.loose]") < text.index("[commit_styles.release-flow]")
+    block = text[text.index("[commit_styles.release-flow]") :]
+    keys = [line.split(" = ")[0] for line in block.splitlines()[1:]]
+    assert keys == ["commit_types", "max_length", "lowercase", "refuse_words", "body"]
+    assert 'commit_types = ["docs", "feat", "fix"]' in block
+    assert 'refuse_words = ["because", "so"]' in block
+    assert text.index("ai_attribution") < text.index("[groups]")
+    write(cfg, text)
+    after = load_rules(cfg)
+    assert after.ai_attribution == "refuse"
+    assert after.styles.keys() == before.styles.keys()
+    flow = after.styles["release-flow"]
+    assert flow.commit_types == ("docs", "feat", "fix") and flow.refuse_words == ("because", "so")
+    assert (flow.max_length, flow.lowercase, flow.body) == (72, True, "trailers")
+    assert after.styles["loose"] == before.styles["loose"]
+    assert rulescli.render(tomllib.loads(text)) == text
+
+
+def test_commit_style_sets_and_clears(cfg, tmp_path):
+    write(cfg, PINEAPPLE + '[commit_styles.release-flow]\ncommit_types = ["feat"]\n')
+    code, out = run("commit-style", "me/core", "release-flow")
+    assert code == 0, out
+    assert tomllib.loads((cfg / "rules.toml").read_text())["repos"] == {"me/core": {"commit_style": "release-flow"}}
+    assert load_rules(cfg).scoped(f"{tmp_path}/core").repo("me/core").style.name == "release-flow"
+    assert run("commit-style", "Me/Core", "none")[0] == 0
+    assert "repos" not in tomllib.loads((cfg / "rules.toml").read_text())
+
+
+def test_commit_style_none_keeps_the_repos_other_options(cfg):
+    write(cfg, STYLED + '[repos."me/skills"]\nno_ci = true\ncommit_style = "loose"\n')
+    assert run("commit-style", "me/skills", "none")[0] == 0
+    assert tomllib.loads((cfg / "rules.toml").read_text())["repos"]["me/skills"] == {"no_ci": True}
+
+
+def test_commit_style_refuses_an_unknown_style(cfg):
+    path = write(cfg, PINEAPPLE)
+    before = path.read_text()
+    code, out = run("commit-style", "me/core", "nope")
+    assert code == 1 and "nope" in out and "Not written" in out
+    assert path.read_text() == before
+
+
+@pytest.mark.parametrize("argv", [("commit-style",), ("commit-style", "me/core"), ("commit-style", "a", "b", "c")])
+def test_commit_style_usage(cfg, argv):
+    write(cfg, PINEAPPLE)
+    assert run(*argv)[0] == 2
+
+
+def test_check_shows_style_problems(cfg):
+    write(cfg, STYLED.replace('commit_style = "loose"', 'commit_style = "gone"'))
+    code, out = run("check")
+    assert code == 1
+    assert re.search(r"error: line \d+: .*'gone'", out)
+    write(cfg, STYLED + '[commit_styles.spare]\ncommit_types = ["feat"]\n')
+    code, out = run("check")
+    assert code == 0, out
+    assert re.search(r"warning: line \d+: .*spare", out)
+
+
 def test_show_marks_the_repos_a_session_may_merge_in(cfg, tmp_path):
     write(cfg, PINEAPPLE)
     run("grant", f"{tmp_path}/skills", "merge", "me/flow")

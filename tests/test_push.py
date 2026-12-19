@@ -9,7 +9,7 @@ import urllib.error
 import pytest
 
 import git_gate.gate as gate_module
-from conftest import TOKEN, call, commit, git, make_bundle, push
+from conftest import CLAUDE, TOKEN, call, commit, git, make_bundle, push
 from git_gate import Refused, handover
 from git_gate.config import load_rules
 from git_gate.gate import Gate
@@ -560,3 +560,206 @@ def test_api_failure_mid_push(env, checkout):
     assert Handovers(env.state).open() == []
     assert remote_refs(env) == before
     assert staging_empty(env)
+
+
+# --- commit style ----------------------------------------------------------------------------
+
+
+def test_push_refuses_a_commit_that_breaks_the_style(env, checkout, styled):
+    styled()
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    sha = commit(checkout, "a.txt", message="Fixed it.")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "feat")
+    assert str(e.value) == (
+        'Not pushed: 1 commit(s) break me/app\'s commit style "release-flow":\n'
+        f'  {sha[:12]} Fixed it.: not the shape "<type>[(scope)][!]: <description>"; ends in a period\n'
+        "None of these commits is on GitHub yet: reword them locally and push again."
+    )
+    assert remote_ref(env, "feat") == ""
+    assert Handovers(env.state).open() == []
+    assert staging_empty(env)
+
+
+def test_push_names_every_breaking_commit_and_its_reasons(env, checkout, styled):
+    styled()
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    first = commit(checkout, "a.txt", message="feat: add x and y")
+    commit(checkout, "b.txt", message="fix: fine")
+    third = commit(checkout, "c.txt", message="fix: ok\n\nnarrative line")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "feat")
+    lines = str(e.value).splitlines()
+    assert lines[0] == 'Not pushed: 2 commit(s) break me/app\'s commit style "release-flow":'
+    assert lines[1] == f'  {first[:12]} feat: add x and y: joins two changes with "and"; split it'
+    assert lines[2].startswith(f"  {third[:12]} fix: ok: narrative body line")
+
+
+def test_style_refusal_comes_before_a_handover(env, checkout, styled):
+    styled()
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    commit(checkout, ".github/workflows/ci.yml", "on: push", message="Fixed it.")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "feat")
+    assert "commit style" in str(e.value) and "gitgatepush" not in str(e.value)
+    assert Handovers(env.state).open() == []
+    assert remote_ref(env, "feat") == ""
+
+
+def test_merge_commits_are_not_checked(env, checkout, styled):
+    styled()
+    git("switch", "-q", "-c", "side", cwd=checkout)
+    commit(checkout, "s.txt", message="fix: side")
+    git("switch", "-q", "-c", "feat", "main", cwd=checkout)
+    commit(checkout, "a.txt", message="fix: first")
+    git("merge", "-q", "--no-ff", "-m", "Bad Merge.", "side", cwd=checkout)
+    assert "Pushed 3 commit(s)" in push(env, checkout, "feat")
+
+
+def test_a_merge_commit_is_checked_for_attribution_only(env, checkout, styled):
+    git("switch", "-q", "-c", "side", cwd=checkout)
+    commit(checkout, "s.txt", message="fix: side")
+    git("switch", "-q", "-c", "feat", "main", cwd=checkout)
+    commit(checkout, "a.txt", message="fix: first")
+    git("merge", "-q", "--no-ff", "-m", f"Bad Merge.\n\n{CLAUDE}", "side", cwd=checkout)
+    merge_sha = git("rev-parse", "HEAD", cwd=checkout).strip()
+    styled(attribution="refuse")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "feat")
+    assert str(e.value) == (
+        "Not pushed: 1 commit(s) break me/app's ai_attribution rule:\n"
+        f'  {merge_sha[:12]} Bad Merge.: credits an AI tool: "{CLAUDE}"\n'
+        "None of these commits is on GitHub yet: reword them locally and push again."
+    )
+    assert remote_ref(env, "feat") == "" and Handovers(env.state).open() == []
+    styled()  # attribution allowed: the merge commit passes the style checks it is exempt from
+    assert "Pushed 3 commit(s)" in push(env, checkout, "feat")
+
+
+def test_commits_already_on_a_github_branch_are_not_checked(env, checkout, styled):
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    commit(checkout, "a.txt", message="Fixed it.")
+    assert "Pushed 1 commit(s)" in push(env, checkout, "feat")
+    styled()
+    commit(checkout, "b.txt", message="fix: good")
+    assert "Pushed 1 commit(s)" in push(env, checkout, "feat")
+    git("switch", "-q", "-c", "other", "feat", cwd=checkout)
+    sha = commit(checkout, "c.txt", message="Fixed again.")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "other")  # built on feat, which is on GitHub: only its own commit is read
+    assert str(e.value).splitlines()[:2] == [
+        'Not pushed: 1 commit(s) break me/app\'s commit style "release-flow":',
+        f'  {sha[:12]} Fixed again.: not the shape "<type>[(scope)][!]: <description>"; ends in a period',
+    ]
+
+
+def test_push_warns_but_pushes(env, checkout, styled):
+    styled()
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    sha = commit(checkout, "a.txt", message="fix: a, b")
+    out = push(env, checkout, "feat").splitlines()
+    assert out[0].startswith("Pushed 1 commit(s)")
+    assert out[-1] == f"Warning: {sha[:12]} fix: a, b: has a comma: one change per subject?"
+    assert remote_ref(env, "feat") == sha
+
+
+def test_attribution_refused_only_when_switched_on(env, checkout, styled):
+    styled(style=None)
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    commit(checkout, "a.txt", message=f"fix: x\n\n{CLAUDE}")
+    assert "Pushed 1 commit(s)" in push(env, checkout, "feat")
+
+    styled(style=None, attribution="refuse")
+    git("switch", "-q", "-c", "next", "main", cwd=checkout)
+    bad = commit(checkout, "b.txt", message=f"fix: y\n\n{CLAUDE}")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "next")
+    assert str(e.value) == (
+        "Not pushed: 1 commit(s) break me/app's ai_attribution rule:\n"
+        f'  {bad[:12]} fix: y: credits an AI tool: "{CLAUDE}"\n'
+        "None of these commits is on GitHub yet: reword them locally and push again."
+    )
+    git("switch", "-q", "-c", "squashed", "main", cwd=checkout)
+    commit(checkout, "c.txt", message=f"fixup! fix: y\n\n{CLAUDE}")
+    with pytest.raises(Refused, match="credits an AI tool"):
+        push(env, checkout, "squashed")
+    assert remote_ref(env, "next") == "" and Handovers(env.state).open() == []
+
+
+def test_attribution_and_style_problems_share_a_line(env, checkout, styled):
+    styled(attribution="refuse")
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    sha = commit(checkout, "a.txt", message=f"Fixed it\n\n{CLAUDE}")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "feat")
+    shape = 'not the shape "<type>[(scope)][!]: <description>"'
+    assert f"  {sha[:12]} Fixed it: {shape}; credits an AI tool" in str(e.value)
+
+
+def test_a_message_that_is_not_utf8_is_refused_not_decoded(env, checkout, styled):
+    styled()
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    (checkout / "a.txt").write_text("x")
+    git("add", "a.txt", cwd=checkout)
+    git("-c", "i18n.commitEncoding=latin1", "commit", "-q", "-m", "fix: plain ascii", cwd=checkout)
+    with pytest.raises(Refused, match="encoding header names another encoding"):
+        push(env, checkout, "feat")
+    assert remote_ref(env, "feat") == "" and Handovers(env.state).open() == []
+
+
+def test_the_refusal_names_the_rule_that_was_broken(env, checkout, styled):
+    styled(attribution="refuse")
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    commit(checkout, "a.txt", message=f"fix: ok\n\n{CLAUDE}")
+    with pytest.raises(Refused, match=r"break me/app's ai_attribution rule:\n"):
+        push(env, checkout, "feat")
+    git("switch", "-q", "-c", "next", "main", cwd=checkout)
+    commit(checkout, "b.txt", message="Fixed it.")
+    with pytest.raises(Refused, match=r"break me/app's commit style \"release-flow\":\n"):
+        push(env, checkout, "next")
+    git("switch", "-q", "-c", "both", "main", cwd=checkout)
+    commit(checkout, "c.txt", message=f"Fixed it.\n\n{CLAUDE}")
+    commit(checkout, "d.txt", message=f"fix: ok\n\n{CLAUDE}")
+    with pytest.raises(Refused, match=r"break me/app's commit style \"release-flow\" and ai_attribution rule:\n"):
+        push(env, checkout, "both")
+
+
+def test_warnings_reach_a_handover(env, checkout, styled):
+    styled()
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    sha = commit(checkout, ".github/workflows/ci.yml", "on: push", message="fix: a, b")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "feat")
+    msg = str(e.value)
+    assert "gitgatepush" in msg
+    assert msg.endswith(f"\nWarning: {sha[:12]} fix: a, b: has a comma: one change per subject?")
+
+
+def test_v2_rules_without_a_style_or_attribution_change_nothing(env, checkout, styled, monkeypatch):
+    styled(style=None)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("commit_messages must not be called")
+
+    monkeypatch.setattr(Mirror, "commit_messages", unexpected)
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    tip = commit(checkout, "a.txt", message=f"Fixed it.\n\n{CLAUDE}")
+    assert push(env, checkout, "feat") == (
+        f"Pushed 1 commit(s) to me/app feat (new -> {tip[:12]}).\n"
+        "Open a pull request: https://github.com/me/app/compare/main...feat"
+    )
+
+
+def test_no_style_no_change(env, checkout, monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("commit_messages must not be called")
+
+    monkeypatch.setattr(Mirror, "commit_messages", unexpected)
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    tip = commit(checkout, "a.txt", message=f"Fixed it.\n\n{CLAUDE}")
+    main = main_sha(env)
+    assert push(env, checkout, "feat") == (
+        f"Pushed 1 commit(s) to me/app feat (new -> {tip[:12]}).\n"
+        "Open a pull request: https://github.com/me/app/compare/main...feat"
+    )
+    assert main == main_sha(env)

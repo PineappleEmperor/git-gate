@@ -66,26 +66,35 @@ class Git:
         git_dir: Path | None = None,
         check: bool = True,
         stdin: str | None = None,
+        binary: bool = False,
     ) -> subprocess.CompletedProcess:
+        """Run git. Output is text by default; `binary` returns stdout and stderr as exact bytes.
+
+        Text mode translates line endings (CR, CRLF to LF), so anything parsed by byte counts needs `binary`.
+        """
+        text = {} if binary else {
+            "text": True,
+            # Lossless: a name or message that is not UTF-8 survives as surrogates, which
+            # matching keeps and display (handover._clean) prints as "?".
+            "encoding": "utf-8",
+            "errors": "surrogateescape",
+        }  # fmt: skip
         try:
             proc = subprocess.run(
                 [self.git, *args],
                 env=self.env(token, git_dir),
                 cwd=self.state / EMPTY,
-                input=stdin,
+                input=stdin.encode("utf-8", "surrogateescape") if binary and stdin is not None else stdin,
                 stdin=None if stdin is not None else subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
-                # Lossless: a name or message that is not UTF-8 survives as surrogates, which
-                # matching keeps and display (handover._clean) prints as "?".
-                encoding="utf-8",
-                errors="surrogateescape",
                 timeout=timeout,
+                **text,
             )
         except subprocess.TimeoutExpired:
             raise Refused(f"git {args[0]} timed out after {timeout}s.") from None
         if check and proc.returncode != 0:
-            raise Refused(f"git {args[0]} failed:\n{proc.stderr.strip()[-MAX_STDERR:]}")
+            err = proc.stderr.decode("utf-8", "replace") if binary else proc.stderr
+            raise Refused(f"git {args[0]} failed:\n{err.strip()[-MAX_STDERR:]}")
         return proc
 
     def _write_gitconfig(self) -> None:

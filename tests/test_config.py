@@ -4,7 +4,14 @@ import re
 import pytest
 
 from git_gate import Refused, mirror
-from git_gate.config import DEFAULT_HANDOVER_PATHS, RepoRules, canonical_pattern, check_enabled, load_rules
+from git_gate.config import (
+    DEFAULT_HANDOVER_PATHS,
+    RepoRules,
+    canonical_pattern,
+    check_enabled,
+    check_rules,
+    load_rules,
+)
 
 
 def write_rules(tmp_path, repos_toml):
@@ -171,3 +178,114 @@ def test_check_enabled_defaults_to_config_dir(tmp_path, monkeypatch):
     (tmp_path / "disabled").touch()
     with pytest.raises(Refused, match="switched off"):
         check_enabled()
+
+
+STYLES = """
+[commit_styles.release-flow]
+commit_types = ["feat", "fix"]
+"""
+
+
+def v2(tmp_path, monkeypatch, body: str, *, header: str = ""):
+    """A v2 rules file with one session at tmp_path/app reaching me/app, plus `body`."""
+    monkeypatch.setenv("GIT_GATE_STATE_DIR", str(tmp_path / "state"))
+    (tmp_path / "app" / ".git").mkdir(parents=True)
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "rules.toml").write_text(f'{header}\n[sessions."{tmp_path / "app"}"]\nrepo = "me/app"\n{body}')
+    return cfg
+
+
+def test_a_repo_gets_its_named_style(tmp_path, monkeypatch):
+    cfg = v2(tmp_path, monkeypatch, STYLES + '[repos."me/app"]\ncommit_style = "release-flow"\n')
+    rules = load_rules(cfg).scoped(str(tmp_path / "app"))
+    assert rules.repo("me/app").style.name == "release-flow"
+
+
+def test_a_repo_without_a_style_has_none(tmp_path, monkeypatch):
+    cfg = v2(tmp_path, monkeypatch, '[repos."me/app"]\npush_deploys = true\n')
+    rules = load_rules(cfg).scoped(str(tmp_path / "app"))
+    assert rules.repo("me/app").style is None
+
+
+def test_unknown_style_is_a_problem(tmp_path, monkeypatch):
+    cfg = v2(tmp_path, monkeypatch, STYLES + '[repos."me/app"]\ncommit_style = "nope"\n')
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert [(p.text, p.where) for p in checked.problems] == [
+        ("[repos.\"me/app\"] names commit style 'nope', which is not in [commit_styles].", ("repos", "me/app"))
+    ]
+
+
+@pytest.mark.parametrize("value", ['""', "5"])
+def test_a_non_string_style_name_is_a_problem(tmp_path, monkeypatch, value):
+    cfg = v2(tmp_path, monkeypatch, f'[repos."me/app"]\ncommit_style = {value}\n')
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert [p.text for p in checked.problems] == ['[repos."me/app"]: commit_style must be a style name.']
+
+
+def test_a_bad_style_is_a_problem(tmp_path, monkeypatch):
+    cfg = v2(tmp_path, monkeypatch, "[commit_styles.bad]\nmax_length = 72\n")
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert [(p.text, p.where) for p in checked.problems] == [
+        ('commit style "bad" needs commit_types.', ("commit_styles", "bad"))
+    ]
+
+
+def test_an_unused_style_is_a_warning(tmp_path, monkeypatch):
+    cfg = v2(tmp_path, monkeypatch, STYLES)
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert checked.problems == []
+    assert [(w.text, w.where) for w in checked.warnings] == [
+        ("[commit_styles.release-flow] is named by no repo in [repos].", ("commit_styles", "release-flow"))
+    ]
+
+
+def test_commit_styles_must_be_a_table(tmp_path, monkeypatch):
+    cfg = v2(tmp_path, monkeypatch, "", header='commit_styles = "x"')
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert [(p.text, p.where) for p in checked.problems] == [
+        ("commit_styles must be a table, got 'x'.", ("commit_styles",))
+    ]
+
+
+def test_a_repo_naming_a_bad_style_gets_only_the_styles_problem(tmp_path, monkeypatch):
+    cfg = v2(tmp_path, monkeypatch, '[commit_styles.bad]\nmax_length = 72\n[repos."me/app"]\ncommit_style = "bad"\n')
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert [p.where for p in checked.problems] == [("commit_styles", "bad")]
+
+
+def test_an_unused_style_warning_waits_for_the_problems_to_be_fixed(tmp_path, monkeypatch):
+    cfg = v2(tmp_path, monkeypatch, STYLES + '[repos."me/app"]\nbogus = 1\n')
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert [p.where for p in checked.problems] == [("repos", "me/app")]
+    assert checked.warnings == []
+
+
+@pytest.mark.parametrize(
+    ("header", "value", "problem"),
+    [
+        ("", "allow", None),
+        ('ai_attribution = "refuse"', "refuse", None),
+        ('ai_attribution = "allow"', "allow", None),
+        ('ai_attribution = "no"', "allow", 'ai_attribution must be "allow" or "refuse", got \'no\'.'),
+    ],
+)
+def test_ai_attribution(tmp_path, monkeypatch, header, value, problem):
+    cfg = v2(tmp_path, monkeypatch, "", header=header)
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert [p.text for p in checked.problems] == ([problem] if problem else [])
+    if not problem:
+        assert checked.rules.ai_attribution == value
+
+
+def test_a_v1_file_with_commit_styles_is_refused(tmp_path):
+    (tmp_path / "rules.toml").write_text(f"workspaces = []\n{STYLES}\n[repos]\n")
+    checked = check_rules((tmp_path / "rules.toml").read_text(), tmp_path)
+    assert any("unknown top-level keys ['commit_styles']" in p.text for p in checked.problems)
+
+
+def test_a_v1_file_with_a_bad_ai_attribution_reports_only_the_unknown_key(tmp_path):
+    (tmp_path / "rules.toml").write_text('workspaces = []\nai_attribution = "no"\n[repos]\n')
+    checked = check_rules((tmp_path / "rules.toml").read_text(), tmp_path)
+    assert len(checked.problems) == 1
+    assert "unknown top-level keys ['ai_attribution']" in checked.problems[0].text

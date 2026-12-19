@@ -47,6 +47,29 @@ sandbox.
 
 Force-push, tags, and workflow-file commits stay manual: the user pushes over SSH.
 
+## Commit style on push
+
+A repo that names a `commit_style` in `rules.toml` (see the README), or any repo when `ai_attribution`
+is `"refuse"`, has its new commits checked inside `push`. The check sits after the bundle is imported
+into the gate's mirror and after the stale-branch check, and before the handover decision.
+
+- The commits are those reachable from the pushed commit and from no branch on GitHub (the mirror's
+  heads after sync). The handover comparison in `protected_changes` is narrower, the branch and the
+  default branch's tip only, because an agent can push any other branch. A branch stacked on another
+  GitHub branch is charged only for its own commits: the other branch's commits are already on
+  GitHub, where the agent can't reword them. Merge commits skip the style checks but not the
+  attribution check. Messages are read from the mirror, after git has checked each object's hash,
+  never from the agent's repository. A message that is not UTF-8, or has an `encoding` header other
+  than UTF-8, is refused.
+- A style problem is a plain refusal, not a handover. A handover asks the user to push commits the
+  gate would refuse for an agent, and the user's `gitgatepush` is not checked, so keeping one would
+  only send the user a commit the style rejects. The commits are not on GitHub, so the agent rewords
+  them locally. This runs before the handover decision so that a push that also touches a handover
+  path records no handover.
+- Warnings never refuse. They follow the push's reply, and follow a handover refusal too.
+- `pr_write` and `pr_merge` run the same checks on titles and bodies before any GitHub call. A squash
+  body's `#` lines are checked too, because GitHub keeps them in the squash commit.
+
 ## Repo setup
 
 Creating a repo and its settings needs administration rights the gate's token does not hold, so

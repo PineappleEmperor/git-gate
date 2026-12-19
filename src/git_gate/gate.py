@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import NoReturn
 
-from git_gate import Refused, ci, ghpolicy, merge, reads, setup, writes
+from git_gate import Refused, ci, ghpolicy, merge, reads, setup, style, writes
 from git_gate.call import HIDDEN, RETIRED, TOOLS, audit, log_error
 from git_gate.config import REPO_RE, Rules, check_enabled, config_dir, load_rules, load_token, state_dir
 from git_gate.github import FromGitHub, GitHub
@@ -29,6 +29,7 @@ from git_gate.handover import Handover, Handovers
 from git_gate.mirror import MAX_HAVE, Mirror, Protected, comparison
 from git_gate.paths import copy_in, open_dir, read_workspace_file, require_absolute, write_out
 from git_gate.setup import Setups
+from git_gate.style import CommitStyle
 
 MAX_OUTPUT = 200_000
 MAX_BUNDLE = 512 << 20
@@ -340,6 +341,13 @@ class Gate:
                 found = self.mirror.protected_changes(repo, sha, remote, default_tip, patterns, rules)
                 if found.stale:
                     raise Refused(_stale_refusal(branch, default, found.stale))
+                warnings = []
+                refuse_ai = rules.ai_attribution == "refuse"
+                if repo_rules.style or refuse_ai:
+                    # Wider than the handover comparison: commits any GitHub branch holds are already
+                    # there, where the agent can't reword them.
+                    added = self.mirror.commit_messages(repo, sha, rules)
+                    warnings = _check_messages(repo, repo_rules.style, refuse_ai, added)
                 reasons = [protected] if protected else []
                 advice = []
                 lease = None
@@ -354,7 +362,8 @@ class Gate:
                     reasons.append(_refusal_for(found))
                 hand_over = functools.partial(
                     self._hand_over, rules, repo, branch, sha, remote or fork, lease,
-                    patterns=patterns, protected=found.files, exclude=comparison(remote, default_tip),
+                    warnings=warnings, patterns=patterns, protected=found.files,
+                    exclude=comparison(remote, default_tip),
                 )  # fmt: skip
                 if reasons:
                     hand_over(reasons, advice)
@@ -377,11 +386,11 @@ class Gate:
             lines.append(f"Open a pull request: https://github.com/{repo}/compare/{q(default)}...{q(branch)}")
         if repo_rules.push_deploys:
             lines.append("This push deploys.")
-        return "\n".join(lines)
+        return "\n".join(lines + warnings)
 
     def _hand_over(
         self, rules: Rules, repo: str, branch: str, sha: str, base: str | None, lease: str | None,
-        reasons: list[str], advice: list[str], **record,
+        reasons: list[str], advice: list[str], *, warnings: Sequence[str] = (), **record,
     ) -> NoReturn:  # fmt: skip
         """Keep sha for the user's `gitgatepush` and tell the agent so; the caller holds the mirror lock."""
         h = self.handovers.create(repo, branch, sha, base, lease, " ".join(reasons), **record)
@@ -394,7 +403,8 @@ class Gate:
             f"Not pushed: {' '.join(reasons)} That push is the user's. The gate kept {sha[:12]} as "
             f"handover {h.id}; hand the user this command, which shows the commits and asks before "
             f"pushing from their own terminal:\n\ngitgatepush {h.id}" + "".join(f"\n\n{a}" for a in advice)
-        )
+            + "".join(f"\n{w}" for w in warnings)
+        )  # fmt: skip
 
     def prune(self, rules: Rules, token: str, repo: str, branch: str) -> str:
         rules.require_write(repo)
@@ -743,6 +753,40 @@ def _note(**fields) -> None:
 def _note_polls(polls: int, waited: float) -> None:
     """A CI tool's GitHub polls and seconds slept between them, for its audit line."""
     _note(polls=polls, waited_s=round(waited))
+
+
+def _check_messages(
+    repo: str, commit_style: CommitStyle | None, refuse_attribution: bool, added: list[tuple[str, int, str]]
+) -> list[str]:
+    """Refuse the push if an added commit breaks the style or credits an AI tool; else its warning lines.
+
+    Merge commits (more than one parent) skip the style checks but not the attribution check.
+    """
+    broken, warnings = [], []
+    rules_broken = set()
+    for sha, parents, text in added:
+        head, _ = style.split(text)
+        problems, soft = [], []
+        if commit_style and parents <= 1:
+            problems, soft = style.subject(head, commit_style.commit_types, commit_style, commit=True)
+            problems += style.message(text, commit_style)
+            if problems:
+                rules_broken.add(f'commit style "{commit_style.name}"')
+        credits = style.attribution(text) if refuse_attribution else []
+        if credits:
+            rules_broken.add("ai_attribution rule")
+        problems += [f'credits an AI tool: "{line}"' for line in credits]
+        if problems:
+            broken.append(f"  {sha[:12]} {style.quote(head)}: {'; '.join(problems)}")
+        if soft:
+            warnings.append(f"Warning: {sha[:12]} {style.quote(head)}: {'; '.join(soft)}")
+    if broken:
+        rule = " and ".join(sorted(rules_broken, reverse=True))  # the style first
+        raise Refused(
+            f"Not pushed: {len(broken)} commit(s) break {repo}'s {rule}:\n" + "\n".join(broken)
+            + "\nNone of these commits is on GitHub yet: reword them locally and push again."
+        )  # fmt: skip
+    return warnings
 
 
 def _stale_refusal(branch: str, default: str, stale: tuple[str, ...]) -> str:
