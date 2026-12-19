@@ -34,9 +34,9 @@ def test_tools_registered(env):
 
 def test_instructions_mention_commit_styles():
     assert (
-        "A repository may have a commit style: push, pr_write and any merge tool refuse commits and titles that"
+        "- A repository may have a commit style: push, pr_write and any merge tool refuse commits and titles that"
         " break it and say what to fix; reword unpushed commits locally."
-    ) in INSTRUCTIONS
+    ) in " ".join(INSTRUCTIONS.split())
 
 
 def test_pr_and_issue_are_not_registered(env):

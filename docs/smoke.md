@@ -421,8 +421,10 @@ Expect: `pr_merge` goes from the chat.
 ## 14. Commit style
 
 Run on the scratch repo `<scratch>` of step 12, or any repo the session may write to. It needs a v2
-rules file with a style, such as `release-flow` from the README, that has no `refuse_and`. Add a
-second style, `release-flow-and`, that is the same with `refuse_and = true`.
+rules file with two styles built from the README's `release-flow` example. Name it `release-flow-and`
+as written, and add `release-flow` as a copy without the `refuse_and` line. `gitgaterules` rewrites
+the file on its next edit and drops its comments (see [gitgaterules](../README.md#gitgaterules)), so
+keep notes elsewhere.
 
 1. User: run `gitgaterules commit-style <scratch> release-flow`, then `gitgaterules check`.
 
@@ -433,10 +435,9 @@ problem.
    `Fixed the thing.`, bundle it and call `push`.
 
 Expect: `Not pushed: 1 commit(s) break <scratch>'s commit style "release-flow":`, one line with
-the commit's 12-character sha and its reasons (not the `<type>: <description>` shape, and ends in a
-period), then `None of these
-commits is on GitHub yet: reword them locally and push again.` No handover id, no `gitgatepush`
-line, and the branch is not on GitHub.
+the commit's 12-character sha and its reasons (`not the shape "<type>[(scope)][!]: <description>"`
+and `ends in a period`), then `None of these commits is on GitHub yet: reword them locally and push
+again.` No handover id, no `gitgatepush` line, and the branch is not on GitHub.
 
 3. Agent: `git commit --amend -m "fix: correct the thing"`, bundle again and call `push`.
 

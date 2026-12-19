@@ -314,7 +314,8 @@ Keys of a style:
   letters. Required.
 - `title_types`: the types a PR title or squash commit title may use. Same form. Without it,
   `commit_types` applies.
-- `max_length`: 20 to 256, the whole first line, in characters. Without it only 256 applies.
+- `max_length`: 20 to 256, the whole first line, in characters. Without it commit subjects have no cap, and PR titles are limited
+  to 256.
 - `lowercase`: the description after `: ` starts with a lowercase letter. Default false.
 - `refuse_and`: refuse `and` as a whole word, case-sensitive, after the first `: `. Default false;
   then `and` is a warning.
@@ -332,8 +333,8 @@ period, and a scope must match `[a-z0-9._/-]+`.
 
 What is checked, and where:
 
-- `push` checks the commits the push adds, from the gate's own mirror. Merge commits are skipped. A
-  subject starting `Merge `, `Revert `, `fixup! ` or `squash! ` is checked for length only. A message
+- `push` checks the commits the push adds, from the gate's own mirror. Merge commits skip the style
+  checks. A subject starting `Merge `, `Revert `, `fixup! ` or `squash! ` is checked for length only. A message
   that is not UTF-8 is refused. A style refusal is a plain refusal, never a handover, and is decided
   first: the refusal names each commit and its reasons, and the commits are not on GitHub, so reword
   them locally and push again. It starts
@@ -341,7 +342,7 @@ What is checked, and where:
 - `pr_write` `create` and `edit` check the title against `title_types` and the body against
   `empty_body`, `max_body_length` and `ai_attribution`. `pr_merge` checks its `title` against
   `title_types`, and its body as the squash commit's message. Titles get no exemption for `Merge `
-  and the like. Other actions take no text and are not checked.
+  and the like. Other actions are not checked.
 - Softer signs of prose come back as `Warning: ...` lines after the reply: a comma or `;`, `so`,
   `because`, `which` or `once`, a leading `a`, `an` or `the`, a dash, and `and` when it is not
   refused. A warning never refuses.
@@ -358,8 +359,8 @@ With `"refuse"`, every commit a push adds, and every PR title, PR body and merge
 `pr_write` and `pr_merge` check, is refused if a line credits an AI tool: a `Co-Authored-By:` trailer
 naming Claude, Anthropic, Gemini, Antigravity, Copilot, Codex, ChatGPT or OpenAI, a `Claude-Session:`
 trailer, `Generated with` beside one of those names or `Claude Code`, or `noreply@anthropic.com`. It
-applies with or without a `commit_style`, and to `Merge `, `Revert `, `fixup! ` and `squash! `
-commits too. Claude Code adds such lines unless its `attribution` setting is cleared, so clear it
+applies with or without a `commit_style`, and to merge commits and to `Merge `, `Revert `,
+`fixup! ` and `squash! ` commits too. Claude Code adds such lines unless its `attribution` setting is cleared, so clear it
 first, at the top level of `~/.claude/settings.json`, or every commit its agents make is refused:
 
 ```json

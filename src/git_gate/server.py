@@ -132,8 +132,8 @@ Pushing:
   (workflows, hooks, CI and agent config) is refused and kept. The refusal names `gitgatepush <id>`: hand
   the user that command; they run it in their own terminal. Do not retry or work around it.
 - prune deletes a remote branch whose pull request is merged or closed.
-A repository may have a commit style: push, pr_write and any merge tool refuse commits and titles that break \
-it and say what to fix; reword unpushed commits locally.
+- A repository may have a commit style: push, pr_write and any merge tool refuse commits and titles that
+  break it and say what to fix; reword unpushed commits locally.
 
 Writing to GitHub, one typed tool each: pr_write, issue_write, triage (labels, assignees, reviewers),
 label, and workflow_run (rerun or cancel, never on the default or a protected branch). Titles and bodies

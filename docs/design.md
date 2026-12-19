@@ -54,7 +54,8 @@ is `"refuse"`, has its new commits checked inside `push`. The check sits after t
 into the gate's mirror and after the stale-branch check, and before the handover decision.
 
 - The commits are those reachable from the pushed commit and not from the branch on GitHub or the
-  default branch's tip, the comparison `protected_changes` uses. Merge commits are skipped. Messages
+  default branch's tip, the comparison `protected_changes` uses. Merge commits skip the style checks
+  but not the attribution check. Messages
   are read from the mirror, after git has checked each object's hash, never from the agent's
   repository. A message that is not UTF-8, or has an `encoding` header other than UTF-8, is refused.
 - A style problem is a plain refusal, not a handover. A handover asks the user to push commits the
