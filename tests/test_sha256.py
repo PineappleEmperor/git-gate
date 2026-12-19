@@ -1,13 +1,21 @@
 """SHA-256 repositories: the gate's clone, mirror, push and fetch follow the repository's hash algorithm."""
 
+import io
+import shutil
+
 import pytest
 
-from conftest import TOKEN, call, commit, git, push
-from git_gate import Refused
+from conftest import CLAUDE, TOKEN, call, commit, git, push
+from git_gate import Refused, handover
+from git_gate.ci import when
 from git_gate.config import load_rules
+from git_gate.handover import Handovers
 from git_gate.mirror import Mirror
+from test_ci import FakeTime
+from test_merge import MergeApi, answer, merge
 
 NEW = "me/new"
+SHAPE = 'not the shape "<type>[(scope)][!]: <description>"'
 
 
 @pytest.fixture
@@ -22,6 +30,21 @@ def sha256(env):
     rules.write_text(rules.read_text() + f'"{NEW}" = "write"\n')
     env.seed256 = seed
     return env
+
+
+@pytest.fixture
+def app256(env):
+    """env with me/app made again as a SHA-256 repository, one commit on main; returns an agent's clone of it."""
+    shutil.rmtree(env.bare)
+    seed = env.tmp / "seed-app256"
+    seed.mkdir()
+    git("init", "-q", "--object-format=sha256", cwd=seed)
+    commit(seed, "README.md", "hello")
+    git("clone", "-q", "--bare", str(seed), str(env.bare), cwd=env.tmp)
+    path = env.ws / "app256"
+    git("clone", "-q", env.url, str(path), cwd=env.tmp)
+    assert algorithm(path) == "sha256"
+    return path
 
 
 @pytest.fixture
@@ -112,3 +135,104 @@ def test_bundle_algorithm_refuses_what_is_not_a_bundle(env, m):
     junk.write_text("not a bundle\n")
     with pytest.raises(Refused, match="junk.bundle is not a git bundle"):
         m.bundle_algorithm(junk, load_rules(env.cfg))
+
+
+# --- commit style and attribution ------------------------------------------------------------
+
+
+def test_commit_messages_reads_sha256_commits(env, app256, m):
+    rules = load_rules(env.cfg)
+    git("switch", "-q", "-c", "side", cwd=app256)
+    side = commit(app256, "s.txt", message="feat: side\n\nRefs #1")
+    git("switch", "-q", "-c", "topic", "main", cwd=app256)
+    first = commit(app256, "a.txt", message="fix: first")
+    git("merge", "-q", "--no-ff", "-m", "Merge side", "side", cwd=app256)
+    tip = git("rev-parse", "HEAD", cwd=app256)
+    out = env.state / "tmp" / "topic.bundle"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    git("bundle", "create", "-q", str(out), "topic", "--not", "--remotes=origin", cwd=app256)
+    with m.lock("me/app"):
+        m.sync("me/app", TOKEN, rules, "sha256")
+        sha = m.import_bundle("me/app", out, "topic", rules)
+    assert sha == tip and len(tip) == 64
+    found = m.commit_messages("me/app", sha, rules)
+    assert sorted(found) == sorted([(side, 1, "feat: side\n\nRefs #1\n"), (first, 1, "fix: first\n")]
+                                   + [(tip, 2, "Merge side\n")])  # fmt: skip
+    assert found[-1] == (tip, 2, "Merge side\n")
+
+
+def test_a_push_to_a_sha256_repository_follows_the_commit_style(env, app256, styled):
+    styled()
+    git("switch", "-q", "-c", "feat", cwd=app256)
+    bad = commit(app256, "a.txt", message="Fixed it.")
+    assert len(bad) == 64
+    with pytest.raises(Refused) as e:
+        push(env, app256, "feat")
+    assert str(e.value) == (
+        'Not pushed: 1 commit(s) break me/app\'s commit style "release-flow":\n'
+        f"  {bad[:12]} Fixed it.: {SHAPE}; ends in a period\n"
+        "None of these commits is on GitHub yet: reword them locally and push again."
+    )
+    assert env.api.branch("me/app", "feat") is None and Handovers(env.state).open() == []
+
+    git("commit", "-q", "--amend", "-m", "fix: say it plainly", cwd=app256)
+    good = git("rev-parse", "HEAD", cwd=app256)
+    assert f"(new -> {good[:12]})" in push(env, app256, "feat")
+    assert env.api.branch("me/app", "feat")["sha"] == good
+
+    git("switch", "-q", "-c", "side", "main", cwd=app256)
+    commit(app256, "s.txt", message="fix: side")
+    git("switch", "-q", "feat", cwd=app256)
+    git("merge", "-q", "--no-ff", "-m", "Bad Merge.", "side", cwd=app256)
+    git("fetch", "-q", "origin", cwd=app256)
+    assert "Pushed 2 commit(s)" in push(env, app256, "feat")  # two parent lines read: the merge skips the style
+
+
+def test_a_push_to_a_sha256_repository_refuses_ai_attribution(env, app256, styled):
+    styled(style=None, attribution="refuse")
+    git("switch", "-q", "-c", "feat", cwd=app256)
+    bad = commit(app256, "a.txt", message=f"fix: x\n\n{CLAUDE}")
+    with pytest.raises(Refused) as e:
+        push(env, app256, "feat")
+    assert str(e.value) == (
+        "Not pushed: 1 commit(s) break me/app's ai_attribution rule:\n"
+        f'  {bad[:12]} fix: x: credits an AI tool: "{CLAUDE}"\n'
+        "None of these commits is on GitHub yet: reword them locally and push again."
+    )
+    assert env.api.branch("me/app", "feat") is None
+    git("commit", "-q", "--amend", "-m", "fix: x", cwd=app256)
+    good = git("rev-parse", "HEAD", cwd=app256)
+    assert "Pushed 1 commit(s)" in push(env, app256, "feat")
+    assert env.api.branch("me/app", "feat")["sha"] == good
+
+
+def test_a_sha256_handover_goes_out_with_gitgatepush(env, app256, styled, monkeypatch):
+    styled()
+    monkeypatch.setenv("GIT_GATE_CONFIG_DIR", str(env.cfg))
+    tip = commit(app256, "a.txt", message="fix: straight onto main")
+    with pytest.raises(Refused, match="gitgatepush 1"):
+        push(env, app256, "main")
+    assert Handovers(env.state).get(1).sha == tip
+    out = io.StringIO()
+    code = handover.main(["1"], stdin=io.StringIO("y\n"), stdout=out, base_url=env.gate.git.base_url)
+    assert code == 0, out.getvalue()
+    assert env.api.branch("me/app", "main")["sha"] == tip
+    assert Handovers(env.state).open() == []
+
+
+def test_pr_merge_in_a_sha256_repository(env, app256, styled):
+    git("switch", "-q", "-c", "topic", cwd=app256)
+    env.sha = commit(app256, "ok.txt", message="fix: ok")
+    git("push", "-q", "origin", "topic", cwd=app256)
+    env.api = env.gate.github = MergeApi(env, env.sha)
+    env.api.polls = [answer(200, "merged", sha="c" * 64)]
+    env.time = FakeTime()
+    env.time.now = when("2026-12-02T12:00:00Z")
+    env.gate.sleep, env.gate.monotonic, env.gate.clock = env.time.sleep, env.time.clock, env.time.clock
+    styled(merge=True)
+    with pytest.raises(Refused, match='breaks me/app\'s commit style "release-flow"'):
+        merge(env, title="Fix it")
+    assert env.api.sent == []
+    out = merge(env, title="fix: ok")
+    assert [s[2:4] for s in env.api.sent] == [(env.sha, "fix: ok")]
+    assert "Merged pull request #7 of me/app into main" in out
