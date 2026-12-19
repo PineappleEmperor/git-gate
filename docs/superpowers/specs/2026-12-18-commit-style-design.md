@@ -160,14 +160,16 @@ One pure module, `style.py`, used by all three tools:
   On push, a commit subject starting `Merge `, `Revert `, `fixup! ` or `squash! ` is checked for length
   only. PR titles and `pr_merge` titles get no such exemption.
 - `message(text, style) -> problems`: the lines below the subject, under `breaking` and `body`. Skipped
-  for those four kinds of subject.
+  for those four kinds of subject. For pushed commits it skips body lines starting `#`, as the hook
+  does. For `pr_merge` squash bodies it does not, because GitHub keeps `#` lines in the squash commit.
 - `attribution(text) -> list[str]`: the lines that credit an AI tool. A line counts when, ignoring case,
   it is a `Co-Authored-By:` trailer naming Claude, Anthropic, Gemini, Antigravity, Copilot, Codex,
   ChatGPT or OpenAI, or holding `noreply@anthropic.com`; a `Claude-Session:` trailer; or a line holding
-  `Generated with` and one of those names or `Claude Code`. This covers the hook's patterns. The list is
-  in code, and adding a name is a code change. A human `Co-Authored-By` passes. Unlike the hook, this
-  check also applies to `Merge `, `Revert `, `fixup! ` and `squash! ` commits, since the user wants no AI
-  attribution anywhere.
+  `Generated with` followed by one of those names. Claude and Anthropic count inside a longer word
+  (`SuperClaude`), as in the hook; the other names count as whole words. This covers the hook's
+  patterns. The list is in code, and adding a name is a code change. A human `Co-Authored-By` passes.
+  Unlike the hook, this check also applies to `Merge `, `Revert `, `fixup! ` and `squash! ` commits,
+  since the user wants no AI attribution anywhere.
 
 The first line of a commit message, after leading blank lines, is its subject.
 
@@ -176,9 +178,9 @@ The first line of a commit message, after leading blank lines, is its subject.
 After the bundle is unbundled into the mirror and before the handover decision, the gate reads the
 messages of the commits the push adds: those reachable from the pushed commit and not from any branch
 on GitHub (the mirror's heads after sync). This is wider than the comparison `protected_changes` uses,
-the branch and the default branch's tip, because a commit on any GitHub branch was read when it was
-pushed. Merge commits (more than one parent) skip the style checks. Subjects are checked against
-`commit_types`. A message that is not UTF-8 is a problem.
+the branch and the default branch's tip, because commits on any GitHub branch are already there,
+where the agent can't reword them. Merge commits (more than one parent) skip the style checks.
+Subjects are checked against `commit_types`. A message that is not UTF-8 is a problem.
 
 If any commit has a problem, the push is refused, not handed over, with one line per commit:
 
@@ -211,7 +213,7 @@ reads the agent's repository.
   checked; `RepoRules` carries the resolved style.
 - `rulescli.py`: render, check and the `commit-style` command.
 - `gate.py`, `writes.py`, `merge.py`: the calls above. `mirror.py`: a method returning the messages and
-  parent counts of a list of commits.
+  parent counts of the commits reachable from the pushed commit and from no branch in the mirror.
 - The `pr_write`, `pr_merge` and `push` docstrings and the server `INSTRUCTIONS` say that a repository
   may have a commit style and that the reply names what to fix.
 - README: the rules-file section and the tool list. `docs/design.md`: the push checks.
