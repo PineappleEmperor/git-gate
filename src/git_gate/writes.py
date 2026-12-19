@@ -11,7 +11,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from git_gate import Refused
+from git_gate import Refused, style
 from git_gate.config import Rules
 from git_gate.github import PROTECTING_RULES, FromGitHub, GitHub
 from git_gate.gitops import Git
@@ -200,6 +200,37 @@ def _body(ctx: Context, path: object) -> str:
     return text
 
 
+def check_style(rules: Rules, repo: str, title: str | None, body: str | None, *, squash: bool = False) -> list[str]:
+    """Refuse a PR or squash-commit title and body that break the repo's commit style or the
+    attribution switch; the warnings for the reply otherwise. Pass `squash` for a merge's text, whose
+    body is the squash commit's message (checked by `style.message`) and not a PR body."""
+    chosen = rules.repo(repo).style
+    refuse_attribution = rules.ai_attribution == "refuse"
+    if chosen is None and not refuse_attribution:
+        return []
+    named = f'{repo}\'s commit style "{chosen.name}"' if chosen else ""
+    warnings: list[str] = []
+    if chosen and title is not None:
+        problems, warnings = style.subject(title, chosen.title_types, chosen, commit=False)
+        if problems:
+            raise Refused(f"The title {style.quote(title)!r} breaks {named}: {'; '.join(problems)}. Change it.")
+    if chosen and body:
+        problems = style.message(f"{title or ''}\n\n{body}", chosen) if squash else []
+        if not squash and chosen.empty_body:
+            problems.append("the style takes an empty body")
+        if not squash and chosen.max_body_length is not None and len(body) > chosen.max_body_length:
+            problems.append(f"{len(body)} characters; the style allows at most {chosen.max_body_length}")
+        if problems:
+            raise Refused(f"The body breaks {named}: {'; '.join(problems)}. Change it.")
+    if refuse_attribution:
+        found = style.attribution(f"{title or ''}\n{body or ''}")
+        if found:
+            raise Refused(
+                f'The text credits an AI tool, which the ai_attribution rule refuses: "{found[0]}". Remove it.'
+            )
+    return [f"Warning: title: {'; '.join(warnings)}"] if warnings else []
+
+
 # --- tools -------------------------------------------------------------------------------------
 
 
@@ -233,6 +264,7 @@ def pr(
         _branch(ctx, base, "base")
     if type(draft) is not bool:
         raise Refused(f"draft must be true or false, not {_show(draft)}.")
+    notes = check_style(ctx.rules, repo, title, body) if action in ("create", "edit") else []
     api = ctx.api
 
     if action == "create":
@@ -241,10 +273,10 @@ def pr(
             raise Refused(f"head {head} is the default branch of {repo}; open pull requests from a feature branch.")
         target = base or default
         url = api.create_pull(repo, head, target, title, body or "", draft)
-        return f"Opened {'draft ' if draft else ''}pull request {url} ({head} -> {target})."
+        return "\n".join([f"Opened {'draft ' if draft else ''}pull request {url} ({head} -> {target}).", *notes])
     if action == "edit":
         url = api.edit(repo, n, pull=True, title=title, body=body, base=base)
-        return f"Edited pull request {url}."
+        return "\n".join([f"Edited pull request {url}.", *notes])
     if action in STATES:
         url = api.edit(repo, n, pull=True, state=STATES[action])
         return f"{'Closed' if action == 'close' else 'Reopened'} pull request {url}."

@@ -145,13 +145,14 @@ def merge(
             raise Refused(f"{name} must be true or false, not {writes._show(value)}.")
     if found := SKIPS.search(f"{title}\n\n{body}"):
         raise Refused(f"The title and body must not hold {found[0].strip()!r}: GitHub would skip workflows for it.")
+    notes = writes.check_style(ctx.rules, repo, title, body, squash=True)
     if not ctx.api.is_private(repo):
         raise Refused(f"The gate merges only in private repositories, and GitHub does not say {repo} is private. {OFF}")
     with ctx.git.try_lock(lock_key(repo, n)) as held:
         job = _Job(ctx, repo, repo_rules, n, sha, bool(delete_branch))
         if not held:
             return job._say(f"A merge of {job.what} is in progress in another call. Call again to check.")
-        return job.run(title, body, bool(deploys))
+        return "\n".join([job.run(title, body, bool(deploys)), *notes])
 
 
 def in_progress(api: GitHub, merges: Merges, repo: str, number: int) -> bool:

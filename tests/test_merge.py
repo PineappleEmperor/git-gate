@@ -204,6 +204,86 @@ def test_text_that_stops_workflows_is_refused(m, text):
     refused(m, "skip", body_file=str(body))
 
 
+STYLES = """
+[commit_styles.release-flow]
+commit_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test"]
+title_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "style", "test"]
+max_length = 72
+lowercase = true
+breaking = "bang"
+body = "trailers"
+"""
+CLAUDE = "Co-Authored-By: Claude <noreply@anthropic.com>"
+
+
+def styled(env, *, style: bool = True, attribution: str | None = None) -> None:
+    head = f'ai_attribution = "{attribution}"\n' if attribution else ""
+    repo = '[repos."me/app"]\ncommit_style = "release-flow"\n' if style else ""
+    (env.cfg / "rules.toml").write_text(
+        f'{head}{STYLES if style else ""}[sessions."{env.ws}"]\nrepo = "me/app"\nmerge = ["me/app"]\n{repo}'
+    )
+
+
+def refused_before_github(env, match: str, **kwargs) -> str:
+    """A refusal that came before the gate asked GitHub anything."""
+    env.api.private = None  # is_private would be answered falsely, so reaching it fails with another message
+    text = refused(env, match, **kwargs)
+    env.api.private = True
+    return text
+
+
+@pytest.mark.parametrize(
+    ("title", "match"),
+    [("revert: x", 'type "revert" is not one of'), ("fix: " + "x" * 68, "longer than 72"), ("Fix it", "not the shape")],
+)
+def test_merge_title_must_follow_the_style(m, title, match):
+    styled(m)
+    calls = []
+    m.api.is_private = lambda repo: calls.append(repo) or True
+    text = refused(m, match, title=title)
+    assert 'me/app\'s commit style "release-flow"' in text
+    assert calls == []
+
+
+def test_merge_body_follows_body_and_breaking(m):
+    styled(m)
+    path = m.ws / "body.md"
+    for text, match in (
+        ("A narrative line\n", "narrative body line"),
+        ("Refs #3\nBREAKING CHANGE: gone\n", "BREAKING CHANGE footer"),
+    ):
+        path.write_text(text)
+        refused_before_github(m, match, body_file=str(path))
+    path.write_text("Refs #3\nReviewed-by: me\n")
+    assert "Merged" in merge(m, body_file=str(path))
+    assert [s[3:] for s in m.api.sent] == [("feat: x", "Refs #3\nReviewed-by: me\n")]
+
+
+def test_merge_title_warnings_follow_the_reply(m):
+    styled(m)
+    out = merge(m, title="fix: a, b")
+    assert out.splitlines()[-1] == "Warning: title: has a comma: one change per subject?"
+
+
+def test_merge_body_attribution_refused_when_switched_on(m):
+    path = m.ws / "body.md"
+    path.write_text(f"Refs #3\n\n{CLAUDE}\n")
+    styled(m, style=False, attribution="refuse")
+    text = refused_before_github(m, "ai_attribution", body_file=str(path))
+    assert CLAUDE in text
+    styled(m, style=True, attribution="refuse")
+    refused_before_github(m, "ai_attribution", body_file=str(path))
+    styled(m, style=False)
+    assert "Merged" in merge(m, body_file=str(path))
+
+
+def test_merge_without_a_style_is_unchanged(m):
+    out = merge(m, title="Fixed it.")
+    assert out.splitlines()[1:] == [
+        "Merged pull request #7 of me/app into main as cccccccccccc: https://github.com/me/app/pull/7"
+    ]
+
+
 def test_a_repo_that_is_not_private(m):
     m.api.private = False
     refused(m, "private")
