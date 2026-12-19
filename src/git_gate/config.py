@@ -307,7 +307,6 @@ def _ai_attribution(data: dict, problems: list[Problem]) -> str:
 
 def _settings(data: dict, problems: list[Problem]) -> dict:
     return {
-        "ai_attribution": _ai_attribution(data, problems),
         "protected_branches": _strings(data, "protected_branches", ("main", "master"), problems),
         "git_timeout": _timeout(data, "git_timeout_seconds", 300, problems),
         "gh_timeout": _timeout(data, "gh_timeout_seconds", 1800, problems),
@@ -395,6 +394,7 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
             text = f"unknown top-level key {key!r}; a file with [sessions] takes {list(TOP_KEYS_V2)}."
         problems.append(Problem(text, (key,)))
     settings = _settings(data, problems)
+    ai_attribution = _ai_attribution(data, problems)
     groups = _parse_groups(_table(data, "groups", problems), problems)
     styles, bad_styles = _parse_styles(_table(data, "commit_styles", problems), problems)
     options = _parse_repo_options(_table(data, "repos", problems), problems)
@@ -452,9 +452,16 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
                 Problem(f"{label('commit_styles', name)} is named by no repo in [repos].", ("commit_styles", name))
             )
     return Rules(
-        workspaces=(), repos={}, forbidden=forbidden, version=2, sessions=tuple(sessions), options=options,
-        styles=styles, **settings,
-    )  # fmt: skip
+        workspaces=(),
+        repos={},
+        forbidden=forbidden,
+        version=2,
+        sessions=tuple(sessions),
+        options=options,
+        styles=styles,
+        ai_attribution=ai_attribution,
+        **settings,
+    )
 
 
 def _parse_styles(table: dict, problems: list[Problem]) -> tuple[dict[str, CommitStyle], set[str]]:
