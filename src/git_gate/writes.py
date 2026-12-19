@@ -12,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from git_gate import Refused, style
-from git_gate.config import Rules
+from git_gate.config import RepoRules, Rules
 from git_gate.github import PROTECTING_RULES, FromGitHub, GitHub
 from git_gate.gitops import Git
 from git_gate.paths import read_workspace_file
@@ -200,35 +200,56 @@ def _body(ctx: Context, path: object) -> str:
     return text
 
 
-def check_style(rules: Rules, repo: str, title: str | None, body: str | None, *, squash: bool = False) -> list[str]:
-    """Refuse a PR or squash-commit title and body that break the repo's commit style or the
-    attribution switch; the warnings for the reply otherwise. Pass `squash` for a merge's text, whose
-    body is the squash commit's message (checked by `style.message`) and not a PR body."""
-    chosen = rules.repo(repo).style
-    refuse_attribution = rules.ai_attribution == "refuse"
-    if chosen is None and not refuse_attribution:
-        return []
-    named = f'{repo}\'s commit style "{chosen.name}"' if chosen else ""
+def _check_title(rules: Rules, repo_rules: RepoRules, repo: str, title: str | None) -> list[str]:
+    """Refuse a title that breaks the repo's style or credits an AI tool; the reply's warning lines otherwise."""
+    chosen = repo_rules.style
     warnings: list[str] = []
-    if chosen and title is not None:
+    if chosen is not None and title is not None:
         problems, warnings = style.subject(title, chosen.title_types, chosen, commit=False)
         if problems:
-            raise Refused(f"The title {style.quote(title)!r} breaks {named}: {'; '.join(problems)}. Change it.")
-    if chosen and body:
-        problems = style.message(f"{title or ''}\n\n{body}", chosen) if squash else []
-        if not squash and chosen.empty_body:
-            problems.append("the style takes an empty body")
-        if not squash and chosen.max_body_length is not None and len(body) > chosen.max_body_length:
-            problems.append(f"{len(body)} characters; the style allows at most {chosen.max_body_length}")
-        if problems:
-            raise Refused(f"The body breaks {named}: {'; '.join(problems)}. Change it.")
-    if refuse_attribution:
-        found = style.attribution(f"{title or ''}\n{body or ''}")
-        if found:
             raise Refused(
-                f'The text credits an AI tool, which the ai_attribution rule refuses: "{found[0]}". Remove it.'
+                f'The title {style.quote(title)!r} breaks {repo}\'s commit style "{chosen.name}": '
+                f"{'; '.join(problems)}. Change it."
             )
+    _no_attribution(rules, "title", title)
     return [f"Warning: title: {'; '.join(warnings)}"] if warnings else []
+
+
+def _no_attribution(rules: Rules, where: str, text: str | None) -> None:
+    if rules.ai_attribution == "refuse" and text and (found := style.attribution(text)):
+        raise Refused(
+            f'The {where} credits an AI tool, which the ai_attribution rule refuses: "{found[0]}". Remove it.'
+        )
+
+
+def _refuse_body(repo_rules: RepoRules, repo: str, problems: list[str]) -> None:
+    if problems:
+        name = repo_rules.style.name if repo_rules.style else ""
+        raise Refused(f'The body breaks {repo}\'s commit style "{name}": {"; ".join(problems)}. Change it.')
+
+
+def check_pr_text(rules: Rules, repo_rules: RepoRules, repo: str, title: str | None, body: str | None) -> list[str]:
+    """A PR's title and body against the repo's style (`empty_body`, `max_body_length`) and the attribution
+    switch. An empty body always passes. Returns the warning lines for the reply."""
+    notes = _check_title(rules, repo_rules, repo, title)
+    chosen = repo_rules.style
+    if chosen is not None and body:
+        problems = ["the style takes an empty body"] if chosen.empty_body else []
+        if chosen.max_body_length is not None and len(body) > chosen.max_body_length:
+            problems.append(f"{len(body)} characters; the style allows at most {chosen.max_body_length}")
+        _refuse_body(repo_rules, repo, problems)
+    _no_attribution(rules, "body", body)
+    return notes
+
+
+def check_squash_text(rules: Rules, repo_rules: RepoRules, repo: str, title: str, body: str) -> list[str]:
+    """A merge's title and body, the squash commit's message: the style's `breaking` and `body` rules and the
+    attribution switch. `empty_body` and `max_body_length` are for PR bodies and do not apply."""
+    notes = _check_title(rules, repo_rules, repo, title)
+    if repo_rules.style is not None and body:
+        _refuse_body(repo_rules, repo, style.message(f"{title}\n\n{body}", repo_rules.style))
+    _no_attribution(rules, "body", body)
+    return notes
 
 
 # --- tools -------------------------------------------------------------------------------------
@@ -264,7 +285,8 @@ def pr(
         _branch(ctx, base, "base")
     if type(draft) is not bool:
         raise Refused(f"draft must be true or false, not {_show(draft)}.")
-    notes = check_style(ctx.rules, repo, title, body) if action in ("create", "edit") else []
+    styled = action in ("create", "edit")  # the other actions with a body are comments, not PR text
+    notes = check_pr_text(ctx.rules, ctx.rules.repo(repo), repo, title, body) if styled else []
     api = ctx.api
 
     if action == "create":

@@ -388,7 +388,7 @@ class Gate:
 
     def _hand_over(
         self, rules: Rules, repo: str, branch: str, sha: str, base: str | None, lease: str | None,
-        reasons: list[str], advice: list[str], *, warnings: list[str] = (), **record,
+        reasons: list[str], advice: list[str], *, warnings: Sequence[str] = (), **record,
     ) -> NoReturn:  # fmt: skip
         """Keep sha for the user's `gitgatepush` and tell the agent so; the caller holds the mirror lock."""
         h = self.handovers.create(repo, branch, sha, base, lease, " ".join(reasons), **record)

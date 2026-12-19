@@ -134,6 +134,34 @@ def call(env, tool: str, **kwargs) -> str:
     return env.gate.call(tool, getattr(env.gate, tool), **kwargs)
 
 
+RELEASE_FLOW = """
+[commit_styles.release-flow]
+commit_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test"]
+title_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "style", "test"]
+max_length = 72
+lowercase = true
+refuse_and = true
+breaking = "bang"
+body = "trailers"
+"""
+CLAUDE = "Co-Authored-By: Claude <noreply@anthropic.com>"
+
+
+@pytest.fixture
+def styled(env, monkeypatch):
+    """Rewrite the rules as a v2 file whose one session is the workspace, with me/app on `style` (a
+    `[commit_styles.release-flow]` table); `merge` lets the session merge. Returns the writer."""
+
+    def write(*, style: str | None = RELEASE_FLOW, attribution: str | None = None, merge: bool = False) -> None:
+        head = f'ai_attribution = "{attribution}"\n' if attribution else ""
+        repo = '[repos."me/app"]\ncommit_style = "release-flow"\n' if style else ""
+        may = 'merge = ["me/app"]\n' if merge else ""
+        (env.cfg / "rules.toml").write_text(f'{head}{style or ""}[sessions."{env.ws}"]\nrepo = "me/app"\n{may}{repo}')
+        monkeypatch.chdir(env.ws)
+
+    return write
+
+
 def make_bundle(checkout: Path, out: Path, branch: str, *exclude: str) -> Path:
     """What an agent runs in the sandbox before calling push."""
     git("bundle", "create", "-q", str(out), branch, "--not", *(exclude or ("--remotes=origin",)), cwd=checkout)

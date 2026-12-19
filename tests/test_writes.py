@@ -6,7 +6,7 @@ from unittest.mock import create_autospec
 
 import pytest
 
-from conftest import TOKEN, URL, FakeOpener, call
+from conftest import CLAUDE, RELEASE_FLOW, TOKEN, URL, FakeOpener, call
 from git_gate import Refused
 from git_gate.github import FromGitHub, GitHub
 from git_gate.writes import UNTRUSTED
@@ -689,26 +689,6 @@ def test_replies_are_marked_untrusted(env, api, body):
 
 # --- commit style ------------------------------------------------------------------------------
 
-RELEASE_FLOW = """
-[commit_styles.release-flow]
-commit_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test"]
-title_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "style", "test"]
-max_length = 72
-lowercase = true
-refuse_and = true
-breaking = "bang"
-body = "trailers"
-"""
-CLAUDE = "Co-Authored-By: Claude <noreply@anthropic.com>"
-
-
-def styled(env, monkeypatch, *, style: str | None = RELEASE_FLOW, attribution: str | None = None) -> None:
-    """A v2 rules file whose one session is the workspace; me/app is on `style` (named `release-flow`)."""
-    head = f'ai_attribution = "{attribution}"\n' if attribution else ""
-    repo = '[repos."me/app"]\ncommit_style = "release-flow"\n' if style else ""
-    (env.cfg / "rules.toml").write_text(f'{head}{style or ""}[sessions."{env.ws}"]\nrepo = "me/app"\n{repo}')
-    monkeypatch.chdir(env.ws)
-
 
 def pr_args(action: str, **kwargs) -> dict:
     args = {"create": {"title": "fix: x", "head": "feat"}, "edit": {"number": 7}}[action]
@@ -724,8 +704,8 @@ def pr_args(action: str, **kwargs) -> dict:
         ("fix: add x and y", 'joins two changes with "and"'),
     ],
 )
-def test_pr_title_must_follow_the_style(env, api, monkeypatch, action, title, match):
-    styled(env, monkeypatch)
+def test_pr_title_must_follow_the_style(env, api, styled, action, title, match):
+    styled()
     with pytest.raises(Refused, match=match) as e:
         call(env, "pr_write", repo="me/app", **pr_args(action, title=title))
     assert 'me/app\'s commit style "release-flow"' in str(e.value)
@@ -733,59 +713,68 @@ def test_pr_title_must_follow_the_style(env, api, monkeypatch, action, title, ma
 
 
 @pytest.mark.parametrize("action", ["create", "edit"])
-def test_a_title_that_follows_the_style_passes(env, api, monkeypatch, action):
-    styled(env, monkeypatch)
+def test_a_title_that_follows_the_style_passes(env, api, styled, action):
+    styled()
     out = call(env, "pr_write", repo="me/app", **pr_args(action, title="fix: x"))
     assert "Warning" not in out
     assert len(writes(api)) == 1
 
 
 @pytest.mark.parametrize("action", ["create", "edit"])
-def test_pr_title_warnings_follow_the_reply(env, api, monkeypatch, action):
-    styled(env, monkeypatch)
+def test_pr_title_warnings_follow_the_reply(env, api, styled, action):
+    styled()
     out = call(env, "pr_write", repo="me/app", **pr_args(action, title="fix: a, b because c"))
     lines = out.splitlines()
     assert lines[-1] == ('Warning: title: has a comma: one change per subject?; has "because": one change per subject?')
     assert len(writes(api)) == 1
 
 
-def test_an_empty_pr_body_passes(env, api, monkeypatch):
-    styled(env, monkeypatch, style=RELEASE_FLOW + "empty_body = true\nmax_body_length = 10\n")
-    call(env, "pr_write", repo="me/app", **pr_args("create"))
+def test_an_empty_pr_body_passes(env, api, styled):
+    styled(style=RELEASE_FLOW + "empty_body = true\nmax_body_length = 10\n")
     empty = env.ws / "empty.md"
     empty.write_text("")
+    call(env, "pr_write", repo="me/app", **pr_args("create"))
     call(env, "pr_write", repo="me/app", **pr_args("create", body_file=str(empty)))
+    call(env, "pr_write", repo="me/app", **pr_args("edit", body_file=str(empty)))
     assert [c.args[4] for c in api.create_pull.call_args_list] == ["", ""]
+    assert api.edit.call_args.kwargs["body"] == ""
 
 
-def test_empty_body_and_max_body_length(env, api, body, monkeypatch):
-    styled(env, monkeypatch, style=RELEASE_FLOW + "empty_body = true\n")
+@pytest.mark.parametrize("action", ["create", "edit"])
+def test_empty_body_and_max_body_length(env, api, body, styled, action):
+    styled(style=RELEASE_FLOW + "empty_body = true\n")
     with pytest.raises(Refused, match="empty body"):
-        call(env, "pr_write", repo="me/app", **pr_args("create", body_file=str(body)))
-    with pytest.raises(Refused, match="empty body"):
-        call(env, "pr_write", repo="me/app", **pr_args("edit", body_file=str(body)))
-    styled(env, monkeypatch, style=RELEASE_FLOW + "max_body_length = 10\n")
+        call(env, "pr_write", repo="me/app", **pr_args(action, body_file=str(body)))
+    styled(style=RELEASE_FLOW + "max_body_length = 10\n")
     ok, long = env.ws / "ok.md", env.ws / "long.md"
     ok.write_text("x" * 10)
     long.write_text("x" * 11)
-    call(env, "pr_write", repo="me/app", **pr_args("create", body_file=str(ok)))
+    call(env, "pr_write", repo="me/app", **pr_args(action, body_file=str(ok)))
     with pytest.raises(Refused, match="11 characters.*at most 10"):
-        call(env, "pr_write", repo="me/app", **pr_args("create", body_file=str(long)))
+        call(env, "pr_write", repo="me/app", **pr_args(action, body_file=str(long)))
     assert len(writes(api)) == 1
 
 
-def test_pr_body_attribution_refused_when_switched_on(env, api, monkeypatch):
+def test_pr_body_attribution_refused_when_switched_on(env, api, styled):
     path = env.ws / "attr.md"
     path.write_text(f"Summary\n\n{CLAUDE}\n")
-    styled(env, monkeypatch, style=None)
+    styled(style=None)
     call(env, "pr_write", repo="me/app", **pr_args("create", body_file=str(path)))
     assert len(writes(api)) == 1
-    styled(env, monkeypatch, style=None, attribution="refuse")
+    styled(style=None, attribution="refuse")
     for action in ("create", "edit"):
-        with pytest.raises(Refused, match="ai_attribution") as e:
+        with pytest.raises(Refused, match="The body credits an AI tool.*ai_attribution") as e:
             call(env, "pr_write", repo="me/app", **pr_args(action, body_file=str(path)))
         assert CLAUDE in str(e.value)
     assert len(writes(api)) == 1
+
+
+def test_pr_title_attribution_says_title(env, api, styled):
+    styled(style=None, attribution="refuse")
+    with pytest.raises(Refused, match="The title credits an AI tool") as e:
+        call(env, "pr_write", repo="me/app", **pr_args("create", title="Generated with Claude Code"))
+    assert "Generated with Claude Code" in str(e.value)
+    assert api.method_calls == []
 
 
 @pytest.mark.parametrize("action", ["create", "edit"])
@@ -796,8 +785,8 @@ def test_no_style_no_change(env, api, body, action):
     )
 
 
-def test_refusing_to_comment_is_not_checked_against_the_style(env, api, body, monkeypatch):
-    styled(env, monkeypatch, style=RELEASE_FLOW + "empty_body = true\n")
+def test_a_comment_is_not_checked_against_the_style(env, api, body, styled):
+    styled(style=RELEASE_FLOW + "empty_body = true\n")
     call(env, "pr_write", repo="me/app", action="comment", number=7, body_file=str(body))
     assert len(writes(api)) == 1
 
