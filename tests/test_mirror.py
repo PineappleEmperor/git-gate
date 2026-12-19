@@ -993,3 +993,23 @@ def test_protected_changes_symlink_under_wildcard_prefix(env, m, rules, checkout
     link(checkout, path, "/".join([".."] * path.count("/") + ["real"]))
     found = _changes(env, m, rules, checkout, "topic", DEFAULT_HANDOVER_PATHS + canon(*extra))[1]
     assert found == (Protected((path,), ()) if hit else NONE)
+
+
+def _raw_commit(m: Mirror, *headers: str) -> str:
+    """A commit object written as given, which `git commit` would not make: `hash-object --literally`."""
+    tree = git(f"--git-dir={m.path(REPO)}", "hash-object", "-t", "tree", "-w", "--stdin", input="")
+    who = "t <t@example.com> 0 +0000"
+    lines = [h.format(tree=tree, who=who) for h in headers]
+    body = "\n".join(lines) + "\n\nfix: x\n"
+    return git(f"--git-dir={m.path(REPO)}", "hash-object", "-t", "commit", "-w", "--literally", "--stdin", input=body)
+
+
+def test_commit_messages_counts_only_the_parents_git_reads(env, m, rules):
+    """Git reads `parent` lines straight after `tree`; a later one is no parent, so no merge."""
+    first = _raw_commit(m, "tree {tree}", "author {who}", "committer {who}")
+    second = _raw_commit(m, "tree {tree}", "parent " + first, "author {who}", "committer {who}")
+    merge = _raw_commit(m, "tree {tree}", "parent " + first, "parent " + second, "author {who}", "committer {who}")
+    late = _raw_commit(m, "tree {tree}", "author {who}", "parent " + first, "committer {who}")
+    counts = {sha: n for sha, n, _ in m.commit_messages(REPO, merge, (), rules)}
+    assert counts == {first: 0, second: 1, merge: 2}
+    assert m.commit_messages(REPO, late, (), rules) == [(late, 0, "fix: x\n")]

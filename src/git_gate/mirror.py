@@ -304,7 +304,12 @@ class Mirror:
                 message = text.decode("utf-8")
             except UnicodeDecodeError:
                 raise Refused(_not_utf8(name, "its message has bytes that are not UTF-8")) from None
-            found.append((name, sum(line.startswith(b"parent ") for line in lines), message))
+            parents = 0
+            for line in lines[1:]:  # git reads the parent lines straight after `tree`, and no others
+                if not line.startswith(b"parent "):
+                    break
+                parents += 1
+            found.append((name, parents, message))
         return found
 
     def fork_point(self, repo: str, sha: str, default_tip: str | None, rules: Rules) -> str | None:
