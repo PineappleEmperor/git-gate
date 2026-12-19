@@ -741,6 +741,107 @@ def test_protected_changes_pattern_directory_as_file(env, m, rules, checkout):
     assert _changes(env, m, rules, checkout, "sk", canon("skills/*.md"))[1] == NONE
 
 
+# --- commit messages -----------------------------------------------------------------------
+
+
+def _imported(env, m, rules, checkout, branch: str) -> str:
+    m.sync(REPO, TOKEN, rules)
+    return m.import_bundle(REPO, bundle(checkout, env.state / "tmp" / f"{branch}.bundle", branch), branch, rules)
+
+
+def test_commit_messages_lists_new_commits_with_parents(env, m, rules, checkout):
+    base = git("rev-parse", "HEAD", cwd=checkout)
+    git("switch", "-q", "-c", "side", cwd=checkout)
+    side = commit(checkout, "s.txt", message="feat: side\n\nRefs #1")
+    git("switch", "-q", "-c", "topic", "main", cwd=checkout)
+    first = commit(checkout, "a.txt", message="fix: first")
+    second = commit(checkout, "b.txt", message="fix: second")
+    git("merge", "-q", "--no-ff", "-m", "Merge side", "side", cwd=checkout)
+    tip = git("rev-parse", "HEAD", cwd=checkout)
+    sha = _imported(env, m, rules, checkout, "topic")
+    assert sha == tip
+    assert git(f"--git-dir={m.path(REPO)}", "rev-parse", "refs/heads/main") == base  # the mirror's only branch
+    found = m.commit_messages(REPO, sha, rules)
+    assert [c for c in found if c[0] in (first, second)] == [(first, 1, "fix: first\n"), (second, 1, "fix: second\n")]
+    assert (side, 1, "feat: side\n\nRefs #1\n") in found
+    assert found[-1] == (tip, 2, "Merge side\n")
+    assert len(found) == 4
+    gd = f"--git-dir={m.path(REPO)}"
+    git(gd, "update-ref", "refs/heads/at-tip", tip)
+    assert m.commit_messages(REPO, sha, rules) == []
+    git(gd, "update-ref", "-d", "refs/heads/at-tip")
+    git(gd, "update-ref", "refs/heads/at-side", side)
+    git(gd, "update-ref", "refs/heads/at-second", second)
+    assert [c[0] for c in m.commit_messages(REPO, sha, rules)] == [tip]
+    git(gd, "update-ref", "-d", "refs/heads/at-side")
+    git(gd, "update-ref", "-d", "refs/heads/at-second")
+    git(gd, "update-ref", "-d", "refs/heads/main")
+    assert len(m.commit_messages(REPO, sha, rules)) == 5  # no branch reaches them: the base commit too
+
+
+def test_commit_messages_excludes_commits_any_mirror_branch_reaches(env, m, rules, checkout):
+    """Not only the pushed branch or the default: a commit on some other GitHub branch is not charged."""
+    git("switch", "-q", "-c", "other", cwd=checkout)
+    on_other = commit(checkout, "o.txt", message="fix: on other")
+    git("switch", "-q", "-c", "stacked", cwd=checkout)
+    own = commit(checkout, "s.txt", message="fix: own")
+    sha = _imported(env, m, rules, checkout, "stacked")
+    assert [c[0] for c in m.commit_messages(REPO, sha, rules)] == [on_other, own]
+    git(f"--git-dir={m.path(REPO)}", "update-ref", "refs/heads/other", on_other)
+    assert [c[0] for c in m.commit_messages(REPO, sha, rules)] == [own]
+
+
+def raw_commit(checkout: Path, message: bytes) -> None:
+    """Commit HEAD's tree on top of HEAD with these exact message bytes (git commit would re-encode them)."""
+    tree, parent = git("rev-parse", "HEAD^{tree}", cwd=checkout), git("rev-parse", "HEAD", cwd=checkout)
+    who = b"t <t@example.com> 1700000000 +0000"
+    raw = b"tree %b\nparent %b\nauthor %b\ncommitter %b\n\n%b" % (tree.encode(), parent.encode(), who, who, message)
+    made = subprocess.run(
+        ["git", "hash-object", "-t", "commit", "-w", "--literally", "--stdin"],
+        cwd=checkout, input=raw, capture_output=True, check=True,
+    )  # fmt: skip
+    git("reset", "-q", "--hard", made.stdout.decode().strip(), cwd=checkout)
+
+
+def test_commit_messages_keeps_carriage_returns_and_its_place(env, m, rules, checkout):
+    """The object sizes git reports are in bytes: a CR in an early commit must not shift the later ones."""
+    git("switch", "-q", "-c", "cr", cwd=checkout)
+    raw_commit(checkout, b"fix: one\r\n\r\nRefs #1\r\nline\rtwo\n")
+    first = git("rev-parse", "HEAD", cwd=checkout)
+    raw_commit(checkout, b"fix: two\n")
+    second = git("rev-parse", "HEAD", cwd=checkout)
+    sha = _imported(env, m, rules, checkout, "cr")
+    found = m.commit_messages(REPO, sha, rules)
+    assert found == [(first, 1, "fix: one\r\n\r\nRefs #1\r\nline\rtwo\n"), (second, 1, "fix: two\n")]
+
+
+def test_commit_messages_refuses_a_non_utf8_encoding_header(env, m, rules, checkout):
+    git("switch", "-q", "-c", "latin", cwd=checkout)
+    (checkout / "a.txt").write_text("x")
+    git("add", "a.txt", cwd=checkout)
+    git("-c", "i18n.commitEncoding=latin1", "commit", "-q", "-m", "fix: plain ascii", cwd=checkout)
+    sha = _imported(env, m, rules, checkout, "latin")
+    with pytest.raises(Refused, match="encoding header names another encoding"):
+        m.commit_messages(REPO, sha, rules)
+
+
+def test_commit_messages_refuses_bad_bytes_without_an_encoding_header(env, m, rules, checkout):
+    git("switch", "-q", "-c", "raw", cwd=checkout)
+    raw_commit(checkout, b"fix: caf\xe9\n")
+    sha = _imported(env, m, rules, checkout, "raw")
+    with pytest.raises(Refused, match="bytes that are not UTF-8"):
+        m.commit_messages(REPO, sha, rules)
+
+
+def test_commit_messages_accepts_a_utf8_encoding_header(env, m, rules, checkout):
+    git("switch", "-q", "-c", "utf", cwd=checkout)
+    (checkout / "a.txt").write_text("x")
+    git("add", "a.txt", cwd=checkout)
+    git("-c", "i18n.commitEncoding=UTF8", "commit", "-q", "-m", "fix: café", cwd=checkout)
+    sha = _imported(env, m, rules, checkout, "utf")
+    assert m.commit_messages(REPO, sha, rules)[-1][1:] == (1, "fix: café\n")
+
+
 # --- push, handover refs -------------------------------------------------------------------
 
 
@@ -913,3 +1014,23 @@ def test_protected_changes_symlink_under_wildcard_prefix(env, m, rules, checkout
     link(checkout, path, "/".join([".."] * path.count("/") + ["real"]))
     found = _changes(env, m, rules, checkout, "topic", DEFAULT_HANDOVER_PATHS + canon(*extra))[1]
     assert found == (Protected((path,), ()) if hit else NONE)
+
+
+def _raw_commit(m: Mirror, *headers: str) -> str:
+    """A commit object written as given, which `git commit` would not make: `hash-object --literally`."""
+    tree = git(f"--git-dir={m.path(REPO)}", "hash-object", "-t", "tree", "-w", "--stdin", input="")
+    who = "t <t@example.com> 0 +0000"
+    lines = [h.format(tree=tree, who=who) for h in headers]
+    body = "\n".join(lines) + "\n\nfix: x\n"
+    return git(f"--git-dir={m.path(REPO)}", "hash-object", "-t", "commit", "-w", "--literally", "--stdin", input=body)
+
+
+def test_commit_messages_counts_only_the_parents_git_reads(env, m, rules):
+    """Git reads `parent` lines straight after `tree`; a later one is no parent, so no merge."""
+    first = _raw_commit(m, "tree {tree}", "author {who}", "committer {who}")
+    second = _raw_commit(m, "tree {tree}", "parent " + first, "author {who}", "committer {who}")
+    merge = _raw_commit(m, "tree {tree}", "parent " + first, "parent " + second, "author {who}", "committer {who}")
+    late = _raw_commit(m, "tree {tree}", "author {who}", "parent " + first, "committer {who}")
+    counts = {sha: n for sha, n, _ in m.commit_messages(REPO, merge, rules)}
+    assert counts == {first: 0, second: 1, merge: 2}
+    assert m.commit_messages(REPO, late, rules) == [(late, 0, "fix: x\n")]

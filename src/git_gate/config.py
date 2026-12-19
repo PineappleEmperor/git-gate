@@ -14,18 +14,20 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from git_gate import Refused
+from git_gate.style import CommitStyle, parse_style
 
 # Identifier patterns are always used with fullmatch: match with "$" accepts a trailing newline.
 REPO_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 GROUP_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 ACCESS_LEVELS = ("read", "write")
 REPO_KEYS = ("access", "handover_paths", "push_deploys")
-OPTION_KEYS = ("handover_paths", "push_deploys", "no_ci")
+OPTION_KEYS = ("handover_paths", "push_deploys", "no_ci", "commit_style")
 SESSION_KEYS = ("repo", "read", "write", "merge")
 NO_CI = "no CI on this repo"
-SETTINGS = ("protected_branches", "git_timeout_seconds", "gh_timeout_seconds")
+SETTINGS = ("protected_branches", "git_timeout_seconds", "gh_timeout_seconds", "ai_attribution")
 TOP_KEYS = ("workspaces", "protected_branches", "repos", "git_timeout_seconds", "gh_timeout_seconds")
-TOP_KEYS_V2 = (*SETTINGS, "groups", "sessions", "repos")
+TOP_KEYS_V2 = (*SETTINGS, "groups", "sessions", "repos", "commit_styles")
+AI_ATTRIBUTION = ("allow", "refuse")
 MAX_TIMEOUT = 86400
 OFF_SWITCH_MESSAGE = "git-gate is switched off: remove ~/.config/git-gate/disabled to turn it back on."
 
@@ -105,6 +107,7 @@ class RepoOptions:
     handover_paths: tuple[str, ...] = DEFAULT_HANDOVER_PATHS
     push_deploys: bool = False
     no_ci: bool = False
+    commit_style: str | None = None  # the name of a [commit_styles] entry
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,7 @@ class RepoRules:
     handover_paths: tuple[str, ...]
     push_deploys: bool
     no_ci: bool = False  # pull requests may merge without checks
+    style: CommitStyle | None = None  # the commit style its commits and titles follow
 
 
 @dataclass(frozen=True)
@@ -148,6 +152,8 @@ class Rules:
     sessions: tuple[Session, ...] = ()
     options: dict[str, RepoOptions] = field(default_factory=dict)  # v2 [repos], lower-case "owner/name"
     session: Session | None = None  # the calling session, once `scoped`
+    styles: dict[str, CommitStyle] = field(default_factory=dict)  # v2 [commit_styles], by name
+    ai_attribution: str = "allow"  # "refuse" turns away commits and titles that credit an AI
 
     def repo(self, repo: str, need: str = "read") -> RepoRules:
         """The rules for `repo`; refused when the session has no access to it. `need` is the access
@@ -196,7 +202,8 @@ class Rules:
         repos = {}
         for name, level in session.access.items():
             opts = self.options.get(name, RepoOptions())
-            repos[name] = RepoRules(level, opts.handover_paths, opts.push_deploys, opts.no_ci)
+            style = self.styles.get(opts.commit_style) if opts.commit_style else None
+            repos[name] = RepoRules(level, opts.handover_paths, opts.push_deploys, opts.no_ci, style)
         return replace(self, workspaces=(session.folder,), repos=repos, session=session)
 
     def session_for(self, cwd: str | None) -> Session | None:
@@ -244,10 +251,14 @@ def _parse_options(entry: dict) -> RepoOptions:
     for key in ("push_deploys", "no_ci"):
         if not isinstance(entry.get(key, False), bool):
             raise Refused(f"{key} must be true or false.")
+    style = entry.get("commit_style")
+    if style is not None and (not isinstance(style, str) or not style):
+        raise Refused("commit_style must be a style name.")
     return RepoOptions(
         tuple(dict.fromkeys(DEFAULT_HANDOVER_PATHS + patterns)),
         entry.get("push_deploys", False),
         entry.get("no_ci", False),
+        style,
     )
 
 
@@ -283,6 +294,14 @@ def _timeout(data: dict, key: str, default: int, problems: list[Problem]) -> int
             Problem(f"{key} must be a whole number of seconds from 1 to {MAX_TIMEOUT}, got {value!r}.", (key,))
         )
         return default
+    return value
+
+
+def _ai_attribution(data: dict, problems: list[Problem]) -> str:
+    value = data.get("ai_attribution", "allow")
+    if value not in AI_ATTRIBUTION:
+        problems.append(Problem(f'ai_attribution must be "allow" or "refuse", got {value!r}.', ("ai_attribution",)))
+        return "allow"
     return value
 
 
@@ -375,8 +394,19 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
             text = f"unknown top-level key {key!r}; a file with [sessions] takes {list(TOP_KEYS_V2)}."
         problems.append(Problem(text, (key,)))
     settings = _settings(data, problems)
+    ai_attribution = _ai_attribution(data, problems)
     groups = _parse_groups(_table(data, "groups", problems), problems)
+    styles, bad_styles = _parse_styles(_table(data, "commit_styles", problems), problems)
     options = _parse_repo_options(_table(data, "repos", problems), problems)
+    for name, opts in options.items():
+        if opts.commit_style and opts.commit_style not in styles and opts.commit_style not in bad_styles:
+            problems.append(
+                Problem(
+                    f"{label('repos', name)} names commit style {opts.commit_style!r}, "
+                    "which is not in [commit_styles].",
+                    ("repos", name),
+                )
+            )
     sessions: list[Session] = []
     seen: dict[Path, str] = {}
     for folder, entry in _table(data, "sessions", problems).items():
@@ -415,9 +445,36 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
             warnings.append(
                 Problem(f"{label('repos', name)} sets options for a repo no session reaches.", ("repos", name))
             )
+    used = {opts.commit_style for opts in options.values()}
+    for name in styles:
+        if name not in used and not problems:
+            warnings.append(
+                Problem(f"{label('commit_styles', name)} is named by no repo in [repos].", ("commit_styles", name))
+            )
     return Rules(
-        workspaces=(), repos={}, forbidden=forbidden, version=2, sessions=tuple(sessions), options=options, **settings
+        workspaces=(),
+        repos={},
+        forbidden=forbidden,
+        version=2,
+        sessions=tuple(sessions),
+        options=options,
+        styles=styles,
+        ai_attribution=ai_attribution,
+        **settings,
     )
+
+
+def _parse_styles(table: dict, problems: list[Problem]) -> tuple[dict[str, CommitStyle], set[str]]:
+    """Each [commit_styles] entry as a CommitStyle, and the names of those that failed."""
+    styles: dict[str, CommitStyle] = {}
+    bad: set[str] = set()
+    for name, entry in table.items():
+        try:
+            styles[name] = parse_style(name, entry)
+        except Refused as e:
+            bad.add(name)
+            problems.append(Problem(str(e), ("commit_styles", name)))
+    return styles, bad
 
 
 def _entries(where: tuple[str, ...], value: object, problems: list[Problem]) -> list[str]:

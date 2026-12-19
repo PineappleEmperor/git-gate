@@ -107,11 +107,12 @@ class Mirror:
 
     def _git(
         self, repo: str, rules: Rules, args: list[str], *, token: str | None = None, check: bool = True,
-        stdin: str | None = None,
+        stdin: str | None = None, binary: bool = False,
     ) -> subprocess.CompletedProcess:  # fmt: skip
         return self.git.run(
-            args, timeout=rules.git_timeout, token=token, git_dir=self.path(repo), check=check, stdin=stdin
-        )
+            args, timeout=rules.git_timeout, token=token, git_dir=self.path(repo), check=check, stdin=stdin,
+            binary=binary,
+        )  # fmt: skip
 
     def _heads(self, repo: str, rules: Rules) -> dict[str, str]:
         out = self._git(repo, rules, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"]).stdout
@@ -273,6 +274,42 @@ class Mirror:
         """Commits reachable from sha but not from base (all of them when base is None)."""
         args = ["rev-list", _oid(sha), *(["--not", _oid(base)] if base else [])]
         return self._git(repo, rules, args).stdout.split()
+
+    def commit_messages(self, repo: str, sha: str, rules: Rules) -> list[tuple[str, int, str]]:
+        """(sha, parent count, message) of the commits reachable from sha and from no mirror branch, oldest first.
+
+        After sync the mirror's branches are GitHub's branches; pushed commits sit under refs/gate/incoming/.
+
+        Reads the raw objects, so a message that is not UTF-8, or a header naming another
+        encoding, is refused here rather than decoded with replacements and checked as if it were text.
+        """
+        shas = self._git(repo, rules, ["rev-list", "--reverse", _oid(sha), "--not", "--branches"]).stdout.split()
+        if not shas:
+            return []
+        # Bytes, not text: git's sizes count bytes, and the text pipe would turn CR and CRLF into LF.
+        data = self._git(repo, rules, ["cat-file", "--batch"], stdin="\n".join(shas) + "\n", binary=True).stdout
+        found, at = [], 0
+        for _ in shas:
+            end = data.index(b"\n", at)
+            name, _kind, size = data[at:end].decode("ascii").split(" ")  # rev-list names only commits
+            body = data[end + 1 : end + 1 + int(size)]
+            at = end + 1 + int(size) + 1  # the newline after each object
+            head, _, text = body.partition(b"\n\n")
+            lines = head.split(b"\n")
+            for line in lines:
+                if line.startswith(b"encoding ") and line[9:].strip().lower() not in (b"utf-8", b"utf8"):
+                    raise Refused(_not_utf8(name, "its encoding header names another encoding"))
+            try:
+                message = text.decode("utf-8")
+            except UnicodeDecodeError:
+                raise Refused(_not_utf8(name, "its message has bytes that are not UTF-8")) from None
+            parents = 0
+            for line in lines[1:]:  # git reads the parent lines straight after `tree`, and no others
+                if not line.startswith(b"parent "):
+                    break
+                parents += 1
+            found.append((name, parents, message))
+        return found
 
     def fork_point(self, repo: str, sha: str, default_tip: str | None, rules: Rules) -> str | None:
         """Where sha leaves the default branch: their merge-base, or None without a tip or common history."""
@@ -523,6 +560,10 @@ def _handover_ref(ref: str) -> str:
     if not HANDOVER_REF.fullmatch(ref):
         raise Refused(f"{ref!r} is not a refs/gate/handover/<id> ref.")
     return ref
+
+
+def _not_utf8(sha: str, why: str) -> str:
+    return f"Not pushed: commit {sha[:12]} is not UTF-8 text ({why}). Re-make it with a UTF-8 message and push again."
 
 
 def _tail(text: str) -> str:

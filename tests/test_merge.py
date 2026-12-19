@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from conftest import TOKEN, FakeGitHub, call, commit, git
+from conftest import CLAUDE, RELEASE_FLOW, TOKEN, FakeGitHub, call, commit, git
 from git_gate import Refused
 from git_gate.ci import when
 from git_gate.github import Answer, NoAnswer
@@ -202,6 +202,85 @@ def test_text_that_stops_workflows_is_refused(m, text):
     body = m.ws / "body.md"
     body.write_text(f"why\n\n{text}\n")
     refused(m, "skip", body_file=str(body))
+
+
+def refused_before_github(env, match: str, **kwargs) -> str:
+    """A refusal that came before the gate asked GitHub anything."""
+    env.api.private = None  # is_private would be answered falsely, so reaching it fails with another message
+    text = refused(env, match, **kwargs)
+    env.api.private = True
+    return text
+
+
+@pytest.mark.parametrize(
+    ("title", "match"),
+    [("revert: x", 'type "revert" is not one of'), ("fix: " + "x" * 68, "longer than 72"), ("Fix it", "not the shape")],
+)
+def test_merge_title_must_follow_the_style(m, styled, title, match):
+    styled(merge=True)
+    calls = []
+    m.api.is_private = lambda repo: calls.append(repo) or True
+    text = refused(m, match, title=title)
+    assert 'me/app\'s commit style "release-flow"' in text
+    assert calls == []
+
+
+def test_merge_body_follows_body_and_breaking(m, styled):
+    styled(merge=True)
+    path = m.ws / "body.md"
+    for text, match in (
+        ("A narrative line\n", "narrative body line"),
+        ("# Summary\n", "narrative body line"),  # GitHub keeps `#` lines in a squash commit
+        ("Refs #3\nBREAKING CHANGE: gone\n", "BREAKING CHANGE footer"),
+    ):
+        path.write_text(text)
+        refused_before_github(m, match, body_file=str(path))
+    path.write_text("Refs #3\nReviewed-by: me\n")
+    assert "Merged" in merge(m, body_file=str(path))
+    assert [s[3:] for s in m.api.sent] == [("feat: x", "Refs #3\nReviewed-by: me\n")]
+
+
+def test_merge_title_warnings_follow_the_reply(m, styled):
+    styled(merge=True)
+    out = merge(m, title="fix: a, b")
+    assert out.splitlines()[-1] == "Warning: title: has a comma: one change per subject?"
+
+
+def test_merge_body_attribution_refused_when_switched_on(m, styled):
+    path = m.ws / "body.md"
+    path.write_text(f"Refs #3\n\n{CLAUDE}\n")
+    styled(style=None, attribution="refuse", merge=True)
+    text = refused_before_github(m, "The body credits an AI tool.*ai_attribution", body_file=str(path))
+    assert CLAUDE in text
+    refused_before_github(m, "The title credits an AI tool", title="fix: x, Generated with Claude Code")
+    styled(attribution="refuse", merge=True)
+    refused_before_github(m, "ai_attribution", body_file=str(path))
+    styled(style=None, merge=True)
+    assert "Merged" in merge(m, body_file=str(path))
+
+
+@pytest.mark.parametrize("keys", ["empty_body = true\n", "max_body_length = 5\n"])
+def test_pr_body_keys_do_not_apply_to_a_squash_body(m, styled, keys):
+    styled(style=RELEASE_FLOW + keys, merge=True)
+    path = m.ws / "body.md"
+    path.write_text("Refs #3\nReviewed-by: me\n")
+    assert "Merged" in merge(m, body_file=str(path))
+
+
+def test_a_style_refusal_comes_before_the_merge_lock(m, styled):
+    styled(merge=True)
+    with m.gate.git.try_lock(lock_key("me/app", 7)) as held:
+        assert held
+        refused_before_github(m, "commit style", title="Fix it")
+        out = merge(m, title="fix: a, b")
+    assert "in progress" in out and "Warning" not in out and m.api.sent == []
+
+
+def test_merge_without_a_style_is_unchanged(m):
+    out = merge(m, title="Fixed it.")
+    assert out.splitlines()[1:] == [
+        "Merged pull request #7 of me/app into main as cccccccccccc: https://github.com/me/app/pull/7"
+    ]
 
 
 def test_a_repo_that_is_not_private(m):

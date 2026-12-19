@@ -11,8 +11,8 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from git_gate import Refused
-from git_gate.config import Rules
+from git_gate import Refused, style
+from git_gate.config import RepoRules, Rules
 from git_gate.github import PROTECTING_RULES, FromGitHub, GitHub
 from git_gate.gitops import Git
 from git_gate.paths import read_workspace_file
@@ -200,6 +200,58 @@ def _body(ctx: Context, path: object) -> str:
     return text
 
 
+def _check_title(rules: Rules, repo_rules: RepoRules, repo: str, title: str | None) -> list[str]:
+    """Refuse a title that breaks the repo's style or credits an AI tool; the reply's warning lines otherwise."""
+    chosen = repo_rules.style
+    warnings: list[str] = []
+    if chosen is not None and title is not None:
+        problems, warnings = style.subject(title, chosen.title_types, chosen, commit=False)
+        if problems:
+            raise Refused(
+                f'The title {style.quote(title)!r} breaks {repo}\'s commit style "{chosen.name}": '
+                f"{'; '.join(problems)}. Change it."
+            )
+    _no_attribution(rules, "title", title)
+    return [f"Warning: title: {'; '.join(warnings)}"] if warnings else []
+
+
+def _no_attribution(rules: Rules, where: str, text: str | None) -> None:
+    if rules.ai_attribution == "refuse" and text and (found := style.attribution(text)):
+        raise Refused(
+            f'The {where} credits an AI tool, which the ai_attribution rule refuses: "{found[0]}". Remove it.'
+        )
+
+
+def _refuse_body(repo_rules: RepoRules, repo: str, problems: list[str]) -> None:
+    if problems:
+        name = repo_rules.style.name if repo_rules.style else ""
+        raise Refused(f'The body breaks {repo}\'s commit style "{name}": {"; ".join(problems)}. Change it.')
+
+
+def check_pr_text(rules: Rules, repo_rules: RepoRules, repo: str, title: str | None, body: str | None) -> list[str]:
+    """A PR's title and body against the repo's style (`empty_body`, `max_body_length`) and the attribution
+    switch. An empty body always passes. Returns the warning lines for the reply."""
+    notes = _check_title(rules, repo_rules, repo, title)
+    chosen = repo_rules.style
+    if chosen is not None and body:
+        problems = ["the style takes an empty body"] if chosen.empty_body else []
+        if chosen.max_body_length is not None and len(body) > chosen.max_body_length:
+            problems.append(f"{len(body)} characters; the style allows at most {chosen.max_body_length}")
+        _refuse_body(repo_rules, repo, problems)
+    _no_attribution(rules, "body", body)
+    return notes
+
+
+def check_squash_text(rules: Rules, repo_rules: RepoRules, repo: str, title: str, body: str) -> list[str]:
+    """A merge's title and body, the squash commit's message: the style's `breaking` and `body` rules and the
+    attribution switch. `empty_body` and `max_body_length` are for PR bodies and do not apply."""
+    notes = _check_title(rules, repo_rules, repo, title)
+    if repo_rules.style is not None and body:
+        _refuse_body(repo_rules, repo, style.message(f"{title}\n\n{body}", repo_rules.style, skip_comments=False))
+    _no_attribution(rules, "body", body)
+    return notes
+
+
 # --- tools -------------------------------------------------------------------------------------
 
 
@@ -233,6 +285,8 @@ def pr(
         _branch(ctx, base, "base")
     if type(draft) is not bool:
         raise Refused(f"draft must be true or false, not {_show(draft)}.")
+    styled = action in ("create", "edit")  # the other actions with a body are comments, not PR text
+    notes = check_pr_text(ctx.rules, ctx.rules.repo(repo), repo, title, body) if styled else []
     api = ctx.api
 
     if action == "create":
@@ -241,10 +295,10 @@ def pr(
             raise Refused(f"head {head} is the default branch of {repo}; open pull requests from a feature branch.")
         target = base or default
         url = api.create_pull(repo, head, target, title, body or "", draft)
-        return f"Opened {'draft ' if draft else ''}pull request {url} ({head} -> {target})."
+        return "\n".join([f"Opened {'draft ' if draft else ''}pull request {url} ({head} -> {target}).", *notes])
     if action == "edit":
         url = api.edit(repo, n, pull=True, title=title, body=body, base=base)
-        return f"Edited pull request {url}."
+        return "\n".join([f"Edited pull request {url}.", *notes])
     if action in STATES:
         url = api.edit(repo, n, pull=True, state=STATES[action])
         return f"{'Closed' if action == 'close' else 'Reopened'} pull request {url}."
