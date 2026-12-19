@@ -32,6 +32,7 @@ from git_gate.config import (
     toml_string,
     valid_repo,
 )
+from git_gate.style import STYLE_KEYS
 
 USAGE = """\
 usage: gitgaterules <command>
@@ -43,7 +44,8 @@ usage: gitgaterules <command>
   grant <folder> merge <repo>              let a session merge pull requests in a repo it can write
   revoke <folder> merge <repo>             stop that, and leave its other grants alone
   no-ci <repo> on|off                      let pull requests there merge without any checks
-  add-session <folder> [--repo <repo>]     make a project folder a session, with its own repo
+  commit-style <repo> <style|none>         set the [commit_styles] entry a repo's commits and titles must follow
+  add-session <folder> [--repo <repo>]   make a project folder a session, with its own repo
   remove-session <folder>                  remove a session
   group <name> add|remove <repo|@group>    change a group, making it if it is new
   migrate [--write [--yes-pairings <folder>=<repo> ...]]
@@ -225,8 +227,8 @@ HEADER = """\
 # Change it with gitgaterules (gitgaterules --help), or by hand and then run gitgaterules check.
 """
 INLINE = 100  # a list longer than this on one line gets one entry per line
-TABLE_ORDER = ("groups", "sessions", "repos")
-KEY_ORDER = {"sessions": SESSION_KEYS, "repos": OPTION_KEYS}
+TABLE_ORDER = ("groups", "sessions", "repos", "commit_styles")
+KEY_ORDER = {"sessions": SESSION_KEYS, "repos": OPTION_KEYS, "commit_styles": STYLE_KEYS}
 # A session's lists, left out when empty: a file with no merge entry must load on releases without merging.
 GRANTS = ("read", "write", "merge")
 
@@ -312,7 +314,7 @@ def render(data: dict) -> str:
     rank = {k: i for i, k in enumerate(TABLE_ORDER)}
     for name in sorted((k for k in data if isinstance(data[k], dict)), key=lambda k: (rank.get(k, len(rank)), k)):
         table = data[name]
-        if name in ("sessions", "repos"):
+        if name in ("sessions", "repos", "commit_styles"):
             if not table and name == "sessions":
                 out.append("[sessions]\n")  # an empty [sessions] still makes the file v2: nothing is reachable
             for key in sorted(table, key=_sort_key):
@@ -528,6 +530,30 @@ def cmd_no_ci(args: list[str], say) -> int:
             options.pop("no_ci", None)
             if not options:
                 del repos[name]
+        return ""
+
+    return _edit(say, change)[0]
+
+
+def cmd_commit_style(args: list[str], say) -> int:
+    if len(args) != 2:
+        return _usage(say)
+    target, style = args
+
+    def change(data: dict) -> str:
+        repos = data.setdefault("repos", {})
+        if not isinstance(repos, dict):
+            raise EditError("repos is not a table; fix it by hand, then run gitgaterules check.")
+        name = next((n for n in repos if n.lower() == _repo(target).lower()), target)
+        options = repos.setdefault(name, {})
+        if not isinstance(options, dict):
+            raise EditError(f"{label('repos', name)} is not a table; fix it by hand.")
+        if style == "none":
+            options.pop("commit_style", None)
+            if not options:
+                del repos[name]
+        else:
+            options["commit_style"] = style
         return ""
 
     return _edit(say, change)[0]
@@ -915,6 +941,7 @@ COMMANDS = {
     "remove-session": cmd_remove_session,
     "group": cmd_group,
     "no-ci": cmd_no_ci,
+    "commit-style": cmd_commit_style,
 }
 
 
