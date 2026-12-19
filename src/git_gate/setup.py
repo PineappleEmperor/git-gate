@@ -39,6 +39,7 @@ SHAPES = (
 )
 MAX_SECRETS = 10
 SECRET_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")  # fullmatch only
+HASH_ALGORITHMS = ("sha1", "sha256")
 FUTURE_SLACK = 60  # seconds a record's created time may lie ahead of the clock (clock skew between writers)
 
 
@@ -53,6 +54,7 @@ class SetupRequest:
     handover: int | None = None
     secrets: tuple[str, ...] = ()
     policy: dict | None = None
+    hash_algorithm: str | None = None  # sha1 or sha256 to create the repository with; None for GitHub's default
 
     @property
     def policy_only(self) -> bool:
@@ -79,6 +81,12 @@ def check_topics(value: object) -> tuple[str, ...]:
     if len(set(value)) != len(value):
         raise Refused("topics must not repeat a name.")
     return tuple(value)
+
+
+def check_hash_algorithm(value: object) -> str | None:
+    if value is not None and value not in HASH_ALGORITHMS:
+        raise Refused(f"hash_algorithm must be sha1 or sha256, not {_show(value)}.")
+    return value
 
 
 def check_secrets(value: object) -> tuple[str, ...]:
@@ -212,14 +220,17 @@ class Setups:
     def create(
         self, repo: str, description: str | None, topics: tuple[str, ...], ruleset: dict | None, *,
         policy: dict | None = None, handover: int | None = None, secrets: tuple[str, ...] = (),
-        created: float | None = None,
+        created: float | None = None, hash_algorithm: str | None = None,
     ) -> SetupRequest:  # fmt: skip
         """Record a request under the next free id: a full one, or with description and ruleset None and no
         topics, a policy-only one. `created` is its handover's creation time when it has one, so the
         request expires no later than the first push it holds."""
         with allocate_id(self.dir, self._highest) as number:
             when = self.clock() if created is None else created
-            s = SetupRequest(number, repo, description, tuple(topics), ruleset, when, handover, tuple(secrets), policy)
+            s = SetupRequest(
+                number, repo, description, tuple(topics), ruleset, when, handover, tuple(secrets), policy,
+                hash_algorithm,
+            )  # fmt: skip
             self._write(s)
             self._purge()
         return s
@@ -353,7 +364,9 @@ def _recheck(s: SetupRequest, path: Path, now: float) -> None:
     if not valid_repo(s.repo):
         raise Refused(f"{_show(s.repo)} is not an owner/name repository.")
     full = s.description is not None and s.ruleset is not None
-    alone = (s.description, s.ruleset, s.topics, s.handover, s.secrets) == (None, None, (), None, ())
+    alone = (s.description, s.ruleset, s.topics, s.handover, s.secrets, s.hash_algorithm) == (
+        None, None, (), None, (), None,
+    )  # fmt: skip
     if not (full or (alone and s.policy is not None)):
         raise Refused(SHAPES)
     if s.policy is not None:
@@ -368,6 +381,7 @@ def _recheck(s: SetupRequest, path: Path, now: float) -> None:
         raise Refused(f"secret names {_show(s.secrets)} are not as repo_setup checks them.")
     if s.handover is not None and s.handover < 1:
         raise Refused(f"handover {s.handover} is not a handover id.")
+    check_hash_algorithm(s.hash_algorithm)
 
 
 def _parse(text: str, id: int) -> SetupRequest | None:
@@ -395,5 +409,6 @@ def _parse(text: str, id: int) -> SetupRequest | None:
         and (s.handover is None or (isinstance(s.handover, int) and not isinstance(s.handover, bool)))
         and isinstance(s.secrets, tuple)
         and all(isinstance(n, str) for n in s.secrets)
+        and isinstance(s.hash_algorithm, str | None)
     )
     return s if ok else None

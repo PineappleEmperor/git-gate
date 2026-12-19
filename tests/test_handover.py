@@ -167,7 +167,7 @@ def stage_here(env, m, rules, checkout, branch, *, base=None, lease=None, reason
     path = env.state / "staging" / f"{branch}.bundle"
     git("bundle", "create", "-q", str(path), branch, "--not", "--remotes=origin", cwd=checkout)
     with m.lock(repo):
-        heads = m.sync(repo, TOKEN, rules)
+        heads = m.sync(repo, TOKEN, rules, "sha1")
         tip = m.import_bundle(repo, path, branch, rules)
     return record(env, m, rules, heads, branch, tip, base=base, lease=lease, reason=reason, repo=repo)
 
@@ -283,7 +283,7 @@ def test_main_strips_terminal_escapes(env, m, rules, checkout):
         cwd=checkout,
     )
     with m.lock(REPO):
-        heads = m.sync(REPO, TOKEN, rules)
+        heads = m.sync(REPO, TOKEN, rules, "sha1")
         tip = m.import_bundle(REPO, env.state / "staging" / "evil.bundle", "evil", rules)
     h = record(env, m, rules, heads, "evil", tip)
     _, out = run(env, [str(h.id)], "n\n")
@@ -384,7 +384,7 @@ def test_purging_an_expired_handover_drops_its_mirror_ref(env, m, rules, checkou
         cwd=checkout,
     )
     with m.lock(REPO):
-        m.sync(REPO, TOKEN, rules)
+        m.sync(REPO, TOKEN, rules, "sha1")
         tip = m.import_bundle(REPO, env.state / "staging" / "f.bundle", "feat", rules)
         old = Handovers(env.state, clock=clock, mirror=m).create(REPO, "feat", tip, None, None, "protected", **STORED)
         m.keep(REPO, old.ref, tip, rules)
@@ -488,7 +488,7 @@ def test_main_says_how_many_commits_are_not_shown(env, m, rules, checkout):
     )
     base = git("rev-parse", "origin/main", cwd=checkout)
     with m.lock(REPO):
-        heads = m.sync(REPO, TOKEN, rules)
+        heads = m.sync(REPO, TOKEN, rules, "sha1")
         tip = m.import_bundle(REPO, env.state / "staging" / "big.bundle", "big", rules)
     h = record(env, m, rules, heads, "big", tip, base=base)
     _, out = run(env, [str(h.id)], "n\n")
@@ -524,7 +524,7 @@ def test_main_lists_every_file_the_push_changes(env, m, rules, checkout):
     )
     base = git("rev-parse", "origin/main", cwd=checkout)
     with m.lock(REPO):
-        heads = m.sync(REPO, TOKEN, rules)
+        heads = m.sync(REPO, TOKEN, rules, "sha1")
         tip = m.import_bundle(REPO, env.state / "staging" / "w.bundle", "wide", rules)
     h = record(env, m, rules, heads, "wide", tip, base=base, reason="touches .github/workflows")
     _, out = run(env, [str(h.id)], "n\n")
@@ -572,7 +572,7 @@ def test_main_without_base_and_an_empty_mirror_uses_the_empty_tree(env, m, rules
     commit(src, "b.txt")
     git("bundle", "create", "-q", str(env.state / "staging" / "e.bundle"), "main", cwd=src)
     with m.lock("me/empty"):
-        heads = m.sync("me/empty", TOKEN, rules)
+        heads = m.sync("me/empty", TOKEN, rules, "sha1")
         tip = m.import_bundle("me/empty", env.state / "staging" / "e.bundle", "main", rules)
     h = record(env, m, rules, heads, "main", tip, repo="me/empty")
     _, out = run(env, [str(h.id)], "n\n")
@@ -580,7 +580,7 @@ def test_main_without_base_and_an_empty_mirror_uses_the_empty_tree(env, m, rules
 
 
 def test_main_with_nothing_new_lists_no_files(env, m, rules):
-    heads = m.sync(REPO, TOKEN, rules)
+    heads = m.sync(REPO, TOKEN, rules, "sha1")
     h = record(env, m, rules, heads, "again", heads["main"], base=heads["main"])
     _, out = run(env, [str(h.id)], "n\n")
     assert "New commits: none." in out and "Files under handover paths: none." in out and "README.md" not in out
@@ -715,7 +715,7 @@ def test_main_keeps_git_output_lines_but_cleans_them(env, m, rules, checkout):
         cwd=checkout,
     )
     with m.lock(REPO):
-        heads = m.sync(REPO, TOKEN, rules)
+        heads = m.sync(REPO, TOKEN, rules, "sha1")
         tip = m.import_bundle(REPO, env.state / "staging" / "evil.bundle", "evil", rules)
     h = record(env, m, rules, heads, "evil", tip, reason="pro\u202etected")
     _, out = run(env, [str(h.id)], "n\n")

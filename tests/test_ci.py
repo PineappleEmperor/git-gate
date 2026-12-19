@@ -88,6 +88,7 @@ def gh(env):
         }
     )
     client.replies = client._opener.replies
+    client.replies[("GET", "repos/me/app/hash-algorithm")] = {"hash_algorithm": "sha1"}
     client.replies[RUN] = workflow_run()
     client.replies[JOBS] = {"total_count": 2, "jobs": [job(71, "build"), job(72, "test")]}
     client._downloads = FakeDownloads()
@@ -127,6 +128,18 @@ def test_checks_of_a_commit(env, gh, ref):
     out = call(env, "checks", repo="me/app", ref=ref)
     assert requests(gh) == [("GET", f"repos/me/app/commits/{ref}"), RUNS, STATUS]
     assert SHA in out
+
+
+def test_checks_of_a_sha256_commit(env, gh):
+    full = "a1b2c3d4" * 8  # 64 hex digits
+    runs = ("GET", RUNS[1].replace(SHA, full))
+    status = ("GET", STATUS[1].replace(SHA, full))
+    gh.replies[("GET", f"repos/me/app/commits/{full}")] = {"sha": full}
+    gh.replies[runs] = gh.replies[RUNS]
+    gh.replies[status] = gh.replies[STATUS]
+    out = call(env, "checks", repo="me/app", ref=full)
+    assert requests(gh) == [("GET", f"repos/me/app/commits/{full}"), runs, status]
+    assert f"commit {full}" in out
 
 
 def test_a_hex_name_that_is_no_commit_is_tried_as_a_branch(env, gh):

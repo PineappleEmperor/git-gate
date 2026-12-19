@@ -24,6 +24,7 @@ INIT_TIMEOUT = 60
 INCOMING = "refs/gate/incoming/"
 HANDOVER_REF = re.compile(r"refs/gate/handover/[0-9]+")  # identifier patterns: fullmatch only
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+ALGORITHMS = {40: "sha1", 64: "sha256"}  # GitHub's hash algorithms, by the length of their object ids
 SYMLINK = "120000"
 LINK_MODES = (SYMLINK, "160000")  # symlink, gitlink
 FILE_MODES = ("100644", "100755")
@@ -77,28 +78,67 @@ class Mirror:
 
     # --- the mirror itself --------------------------------------------------------------
 
-    def path(self, repo: str) -> Path:
-        """state/mirrors/<owner>/<name>.git, created bare from the gate's empty template on first use."""
+    def path(self, repo: str, algorithm: str = "sha1") -> Path:
+        """state/mirrors/<owner>/<name>.git, created bare from the gate's empty template on first use,
+        storing objects in `algorithm`. `use_algorithm` is what makes an existing mirror match GitHub."""
         if not REPO_RE.fullmatch(repo):
             raise Refused(f"'{repo}' is not an owner/name repository.")
         owner, name = repo.lower().split("/")
         path = self.root / owner / f"{name}.git"
         if not (path / "HEAD").is_file():
-            self._create(path)
+            self._create(path, algorithm)
         return path
 
-    def _create(self, path: Path) -> None:
+    def _create(self, path: Path, algorithm: str) -> None:
+        _algorithm(algorithm)
         self.root.mkdir(exist_ok=True, mode=0o700)
         path.parent.mkdir(exist_ok=True, mode=0o700)
         tmp = path.with_name(f".{path.name}.{os.getpid()}.new")
         shutil.rmtree(tmp, ignore_errors=True)
-        self.git.run(["init", "--bare", "--quiet", f"--template={self.template}", str(tmp)], timeout=INIT_TIMEOUT)
+        self.git.run(
+            ["init", "--bare", "--quiet", f"--object-format={algorithm}", f"--template={self.template}", str(tmp)],
+            timeout=INIT_TIMEOUT,
+        )
         try:
             tmp.rename(path)
         except OSError:
             shutil.rmtree(tmp, ignore_errors=True)  # another process made it first
             if not (path / "HEAD").is_file():
                 raise Refused(f"Could not create the gate's mirror at {path}.") from None
+
+    def algorithm(self, repo: str, rules: Rules) -> str:
+        """The hash algorithm the mirror stores objects in: sha1 or sha256."""
+        return self._git(repo, rules, ["rev-parse", "--show-object-format"]).stdout.strip()
+
+    def use_algorithm(self, repo: str, algorithm: str, rules: Rules) -> None:
+        """Make the mirror store objects in `algorithm`, the one GitHub's repository uses (or, for a first
+        push, will use). A mirror in the other one is made again, empty: it holds only copies of GitHub's
+        branches and passing refs, unless it keeps a handover's commit, which refuses."""
+        _algorithm(algorithm)
+        path = self.path(repo, algorithm)
+        have = self.algorithm(repo, rules)
+        if have == algorithm:
+            return
+        kept = self._git(repo, rules, ["for-each-ref", "--format=%(refname:lstrip=3)", "refs/gate/handover/"])
+        if ids := kept.stdout.split():
+            raise Refused(
+                f"{repo} needs {algorithm} object IDs, but the gate's copy of it uses {have} and still keeps "
+                f"handover {', '.join(ids)}. Run gitgatepush for it, or let it expire, then try again."
+            )
+        old = path.with_name(f".{path.name}.{os.getpid()}.old")
+        shutil.rmtree(old, ignore_errors=True)
+        path.rename(old)
+        shutil.rmtree(old, ignore_errors=True)
+        self._create(path, algorithm)
+
+    def bundle_algorithm(self, bundle: Path, rules: Rules) -> str:
+        """The hash algorithm of a bundle's objects, read from the length of the commit IDs it lists."""
+        bundle = self._stored_file(bundle)
+        listed = self.git.run(["bundle", "list-heads", str(bundle)], timeout=rules.git_timeout, check=False)
+        lengths = {len(line.split(" ", 1)[0]) for line in listed.stdout.splitlines() if line}
+        if listed.returncode != 0 or len(lengths) != 1 or (length := lengths.pop()) not in ALGORITHMS:
+            raise Refused(f"{bundle.name} is not a git bundle:\n{_tail(listed.stderr)}")
+        return ALGORITHMS[length]
 
     @contextmanager
     def lock(self, repo: str):
@@ -120,8 +160,10 @@ class Mirror:
 
     # --- GitHub -------------------------------------------------------------------------
 
-    def sync(self, repo: str, token: str, rules: Rules) -> dict[str, str]:
-        """Make the mirror's branches exactly GitHub's; return branch -> sha."""
+    def sync(self, repo: str, token: str, rules: Rules, algorithm: str) -> dict[str, str]:
+        """Make the mirror's branches exactly GitHub's; return branch -> sha. `algorithm` is the hash
+        algorithm GitHub says the repository uses (GitHub.hash_algorithm)."""
+        self.use_algorithm(repo, algorithm, rules)
         refspec = "+refs/heads/*:refs/heads/*"
         args = ["fetch", "--prune", "--no-tags", "--no-write-fetch-head", self.git.url(repo), refspec]
         self._git(repo, rules, args, token=token)
@@ -162,6 +204,12 @@ class Mirror:
                 + BUNDLE_HOWTO.format(branch=branch)
             )
         sha = _oid(heads[0][0])
+        have = self.algorithm(repo, rules)
+        if ALGORITHMS[len(sha)] != have:
+            raise Refused(
+                f"The bundle holds {ALGORITHMS[len(sha)]} commits, but {repo} uses {have} object IDs. Make the "
+                f"bundle in a clone of {repo} made with the gate's clone tool."
+            )
 
         verify = self._git(repo, rules, ["bundle", "verify", str(bundle)], check=False)
         said = verify.stdout + verify.stderr
@@ -548,6 +596,12 @@ def comparison(remote: str | None, default_tip: str | None) -> tuple[str, ...]:
 
 def _not(exclude: tuple[str, ...]) -> list[str]:
     return ["--not", *exclude] if exclude else []
+
+
+def _algorithm(value: object) -> str:
+    if value not in ALGORITHMS.values():
+        raise Refused(f"{value!r} is not a hash algorithm GitHub uses (sha1 or sha256).")
+    return value
 
 
 def _oid(value: str) -> str:

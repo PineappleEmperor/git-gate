@@ -30,6 +30,13 @@ the sandbox boundary as bundles and body files:
 - GitHub writes go through the typed tools. Approving PRs, force-pushes, tags and releases, and changes
   under handover paths are the user's. So is merging, except where it is [switched on](#merging).
 
+SHA-256 repositories (a GitHub preview since December 2026) work the same way. The gate asks GitHub
+which hash algorithm a repository uses (`GET /repos/{owner}/{repo}/hash-algorithm`) and makes its
+clone and its mirror in that format, so an agent's clone, bundles and commit IDs (64 hex digits) are
+SHA-256 too. A bundle in the other format is refused. `checks` takes commit IDs of 7 to 64 hex
+digits, and `pr_merge` takes a full 40- or 64-digit `sha`. Commit style and `ai_attribution` checks
+work the same on SHA-256 commits.
+
 When the gate refuses a push the user should make, the refusal says why and names
 `gitgatepush <id>`. The user runs it in their own terminal: it shows the repo, branch, commits and
 files under handover paths, asks, and pushes with the user's own git config and SSH key, hooks off.
@@ -79,10 +86,11 @@ escapes and control characters.
   pretty-printed. No other host, no `..`, no GraphQL, no jq.
 - `triage`, `label`, `workflow_run`: labels, assignees and reviewers; label definitions; rerun or
   cancel a run off the default and protected branches.
-- `repo_setup(repo, description, topics, ruleset_file, bundle?, secrets?, policy_file?)`: records how
-  a repository should be set up (a description, topics, a branch ruleset read from a `*.json` file in
-  the workspace; optionally the first `main` as a bundle, kept as a push handover, the names of
-  Actions secrets it needs, and an Actions policy) and answers with `gitgatesetup <id>` for the user.
+- `repo_setup(repo, description, topics, ruleset_file, bundle?, secrets?, policy_file?, hash_algorithm?)`:
+  records how a repository should be set up (a description, topics, a branch ruleset read from a
+  `*.json` file in the workspace; optionally the first `main` as a bundle, kept as a push handover,
+  the names of Actions secrets it needs, an Actions policy, and `sha1` or `sha256` to create it
+  with) and answers with `gitgatesetup <id>` for the user.
   It never calls GitHub. Claude Code asks you before every `repo_setup` call, in every permission mode.
   See [Repo setup](#repo-setup).
 - `actions_policy(repo, policy_file)`: records an Actions policy alone for a repository that exists,
@@ -428,9 +436,10 @@ gitgatesetup <id>      # an id from the repo_setup reply; with no id, lists open
 2. The repo must be under your personal account; organisation repos are refused.
 3. It shows one `current → wanted` line per item, then the kept first push of `main`, if the
    request has one, as `gitgatepush` would show it, and asks `Apply? [y/N]` once.
-4. It applies, in order: the repository (created public if absent), description, Issues, topics,
-   dependency graph, the first push of `main` over your own SSH key, the ruleset, and the Actions
-   policy if the request has one. Then it reads every item back.
+4. It applies, in order: the repository (created public if absent, with the request's hash
+   algorithm when it names one), description, Issues, topics, dependency graph, the first push of
+   `main` over your own SSH key, the ruleset, and the Actions policy if the request has one. Then it
+   reads every item back.
 5. It reminds you of each Actions secret the request named, with its link,
    `https://github.com/<repo>/settings/secrets/actions/new`; it cannot read secrets, so you add them
    yourself and they never keep a setup open.
@@ -468,6 +477,12 @@ for a new repo_setup`. A live ruleset of the requested name that GitHub answers 
 shape; it is replaced whole.`, and is replaced on `Apply`. GitHub records the changes as
 made by you; the app's name shows only in your security log. Local clone settings such as
 `core.hooksPath` are left alone.
+
+A repository's hash algorithm is fixed when GitHub creates it. A request with a first push takes the
+bundle's (`sha256` when `main` was made with `git init --object-format=sha256`); without a bundle the
+agent may pass `hash_algorithm`, and with neither GitHub picks (SHA-1). For a repository that
+already exists with the other algorithm, the `hash algorithm` line says so, `main` is not pushed, and
+the setup stays open: GitHub cannot change it.
 
 ### Actions policies
 

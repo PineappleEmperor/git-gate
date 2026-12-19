@@ -22,7 +22,7 @@ from git_gate.gitops import Git
 from git_gate.mirror import Mirror
 
 OFF = "Merging is the user's in this repo: ask them to merge on GitHub. Do not retry."
-SHA = re.compile(r"[0-9a-f]{40}")
+SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")  # a full SHA-1 or SHA-256 commit ID: fullmatch only
 # What makes GitHub skip the workflows a push to the default branch would start, a deploy among them.
 SKIPS = re.compile(r"\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|^\s*skip-checks:", re.I | re.M)
 DEPENDABOT = "dependabot[bot]"
@@ -137,7 +137,10 @@ def merge(
         raise Refused(OFF)
     n = writes._number(number, "number")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
-        raise Refused(f"sha must be the full 40-character commit you reviewed, not {writes._show(sha)}.")
+        raise Refused(
+            f"sha must be the full commit you reviewed (40 hex digits, or 64 in a SHA-256 repository), "
+            f"not {writes._show(sha)}."
+        )
     writes._line(title, "title", writes.MAX_TITLE)
     body = writes._body(ctx, body_file) if body_file is not None else ""
     for name, value in (("deploys", deploys), ("delete_branch", delete_branch)):
@@ -299,8 +302,9 @@ class _Job:
     def _require_unprotected(self, pull: dict, default: str) -> str:
         """Refuse a merge that changes anything under handover paths; the default branch's tip it was checked with."""
         ctx, repo = self.ctx, self.repo
+        algorithm = ctx.api.hash_algorithm(repo)
         with ctx.mirror.lock(repo):
-            heads = ctx.mirror.sync(repo, ctx.token, ctx.rules)
+            heads = ctx.mirror.sync(repo, ctx.token, ctx.rules, algorithm)
             tip = heads.get(default)
             if tip is None or heads.get(_in(pull, "head", "ref")) != self.sha:
                 raise Refused(f"Not merged: the branch of {self.what} moved during the checks. Review it again.")

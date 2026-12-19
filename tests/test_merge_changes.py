@@ -56,7 +56,7 @@ class Repo:
 
     def changes(self, *extra: str) -> MergeChanges:
         git("push", "-q", "--force", self.env.url, "main", "topic", cwd=self.seed)
-        heads = self.mirror.sync(REPO, TOKEN, self.rules)
+        heads = self.mirror.sync(REPO, TOKEN, self.rules, "sha1")
         patterns = DEFAULT_HANDOVER_PATHS + tuple(canonical_pattern(p) for p in extra)
         return self.mirror.merge_changes(REPO, heads["topic"], heads["main"], patterns, self.rules)
 

@@ -466,6 +466,14 @@ class GitHub:
         q = urllib.parse.quote(f"repo:{repo} is:{kind} {terms}".strip(), safe="")
         return self._request("GET", f"search/issues?q={q}&sort=updated&order=desc&per_page={per_page}")
 
+    def hash_algorithm(self, repo: str) -> str:
+        """The hash algorithm the repository stores objects in: sha1 or sha256."""
+        found = self._request("GET", f"repos/{repo}/hash-algorithm")
+        value = found.get("hash_algorithm") if isinstance(found, dict) else None
+        if value not in ("sha1", "sha256"):
+            raise Refused(f"GitHub named no hash algorithm for {repo}: {self._clean(str(value))}.")
+        return value
+
     def commit(self, repo: str, sha: str) -> dict | None:
         """A commit, or None when GitHub knows no commit by that (abbreviated) SHA."""
         return self._request("GET", f"repos/{repo}/commits/{self._segment(sha)}", absent=(404, 422))
@@ -610,9 +618,12 @@ class GitHub:
         """The repository, or None when there is none (or the token may not see it)."""
         return self._request("GET", f"repos/{repo}", absent=(404,))
 
-    def create_user_repo(self, name: str, description: str) -> None:
-        """A public, empty repository under the token's user, Issues on."""
+    def create_user_repo(self, name: str, description: str, hash_algorithm: str | None = None) -> None:
+        """A public, empty repository under the token's user, Issues on. `hash_algorithm` (sha1 or sha256)
+        is sent only when given; GitHub fixes it at creation."""
         data = {"name": name, "description": description, "has_issues": True, "auto_init": False, "private": False}
+        if hash_algorithm is not None:
+            data["hash_algorithm"] = hash_algorithm
         self._request("POST", "user/repos", data)
 
     def edit_repo(self, repo: str, *, description: str | None = None, has_issues: bool | None = None) -> None:

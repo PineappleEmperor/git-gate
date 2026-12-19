@@ -462,6 +462,60 @@ the PR's title on GitHub is unchanged.
 Expect: the PR is edited with no warnings, as before the feature. Close the PR and prune the branch
 as in step 11.
 
+## 15. SHA-256 repository
+
+Run after §12, with the setup app registered. It needs a scratch repo name that does not exist yet,
+`<scratch256>` (`PineappleEmperor/smoke-sha256`), added to the session, the ruleset file of §12, and
+a workspace repo made with `git init --object-format=sha256` with one commit on `main`. Bundle it
+with `git bundle create <abs>/.tmp/main256.bundle main`.
+
+1. Agent: `repo_setup(<scratch256>, "SHA-256 scratch repo", ["smoke"], "<abs>/.tmp/ruleset.json",
+   bundle="<abs>/.tmp/main256.bundle", hash_algorithm="sha1")`, then the same call with
+   `hash_algorithm="sha256"`.
+
+Expect: the first is refused with `hash_algorithm is sha1, but the bundle holds sha256 commits.` and
+how to fix it. The second gives `Setup <id> recorded for <scratch256>.` and `It includes the first
+push of main (handover <h>).`
+
+2. User: run `gitgatesetup <id>` and answer `y`.
+
+Expect: the plan shows `  repository: absent (or not visible to the setup app) → create public
+<scratch256> (sha256)` and the first push of `main`, and the run ends with `Done. Setup <id> is
+closed.` On GitHub, `main` is at the pushed commit. If GitHub refuses to create the repository,
+record its message and stop: the SHA-256 preview may not be on for the account.
+
+3. Agent: `api_get(<scratch256>, "hash-algorithm")`, then the same for a SHA-1 repo the session may
+   read.
+
+Expect: `{"hash_algorithm": "sha256"}`, then `{"hash_algorithm": "sha1"}`.
+
+4. Agent: `clone(<scratch256>, "<abs>/s256")`, `git -C <abs>/s256 reset --hard`, then
+   `git -C <abs>/s256 rev-parse --show-object-format HEAD`.
+
+Expect: the clone reply names `default main`. git prints `sha256`, then the commit `gitgatesetup`
+pushed, 64 hex digits long.
+
+5. Agent: on a new branch, commit `fix: smoke sha256`, bundle it with `--not --remotes=origin` and
+   call `push`. Then call `fetch` and fetch its bundle into the clone.
+
+Expect: `Pushed 1 commit(s) to <scratch256> <branch> (new -> <12 hex>).` The fetch reply lists the
+branch at its full 64-digit commit, and after the local fetch `origin/<branch>` is that commit.
+
+6. Agent: bundle a branch of a SHA-1 repo and call `push` with it to `<scratch256>`.
+
+Expect: `The bundle holds sha1 commits, but <scratch256> uses sha256 object IDs.` and nothing is
+pushed.
+
+7. Agent: `checks(<scratch256>, <the 64-digit commit of step 5>)`.
+
+Expect: the reply names that commit. `No checks reported` is right for a repo with no CI.
+
+8. Run §14 steps 1 to 3 on `<scratch256>`.
+
+Expect: the same replies as in §14. The refused commit's line starts with its first 12 hex digits.
+
+9. User: delete `<scratch256>` on GitHub yourself (Settings, Danger Zone).
+
 ## Result
 
 The run passes when every Expect above held. Record the release sha, the date, and the first

@@ -4,8 +4,9 @@ import stat
 
 import pytest
 
-from conftest import call, commit, git, make_bundle
+from conftest import TOKEN, call, commit, git, make_bundle
 from git_gate import Refused
+from git_gate.config import load_rules
 from git_gate.gate import InternalError
 from git_gate.handover import EXPIRES, Handovers
 from git_gate.setup import Setups, check_description, check_policy, check_ruleset, check_secrets, check_topics
@@ -254,8 +255,9 @@ def test_a_record_without_a_policy_key_reads_as_full(tmp_path):
         (lambda d: d.update(description="d"), "policy-only"),
         (lambda d: d.update(policy=None), "policy-only"),
         (lambda d: d["policy"].update(enforcement="evaluate"), "Policy enforcement must be 'active'"),
+        (lambda d: d.update(hash_algorithm="sha256"), "policy-only"),
     ],
-    ids=["handover", "secrets", "topics", "description", "no policy", "policy enforcement"],
+    ids=["handover", "secrets", "topics", "description", "no policy", "policy enforcement", "hash algorithm"],
 )
 def test_a_tampered_policy_only_record_is_refused_on_load(tmp_path, change, reason):
     setups = Setups(tmp_path)
@@ -439,21 +441,32 @@ def test_old_records_still_parse(tmp_path):
     s = setups.create("me/app", "A thing", ("a",), TEMPLATE)
     path = setups.dir / f"{s.id}.json"
     data = json.loads(path.read_text())
-    del data["handover"], data["secrets"]
+    del data["handover"], data["secrets"], data["hash_algorithm"]
     path.write_text(json.dumps(data))
     old = setups.get(s.id)
     assert old.handover is None
     assert old.secrets == ()
+    assert old.hash_algorithm is None
+
+
+@pytest.mark.parametrize(("value", "reason"), [("md5", "hash_algorithm must be"), (1, "not a setup record")])
+def test_a_tampered_hash_algorithm_is_refused_on_load(tmp_path, value, reason):
+    setups = Setups(tmp_path)
+    s = setups.create("me/app", "A thing", ("a",), TEMPLATE, hash_algorithm="sha256")
+    assert setups.get(s.id).hash_algorithm == "sha256"
+    _tamper(setups, s.id, lambda d: d.update(hash_algorithm=value))
+    with pytest.raises(Refused, match=reason):
+        setups.get(s.id)
 
 
 # --- the first push --------------------------------------------------------------------------
 
 
-def _first_push(env, *exclude, branch="main"):
+def _first_push(env, *exclude, branch="main", algorithm="sha1"):
     """A fresh repo in the workspace whose branch is bundled; returns the bundle path and the commits."""
     src = env.ws / "fresh"
     src.mkdir(exist_ok=True)
-    git("init", "-q", cwd=src)
+    git("init", "-q", f"--object-format={algorithm}", cwd=src)
     if branch != "main":
         git("switch", "-q", "-c", branch, cwd=src)
     first = commit(src, "README.md", "hello")
@@ -481,6 +494,66 @@ def test_repo_setup_keeps_the_first_push(env):
     assert h.protected == (".github/workflows/ci.yml",)
     ref = git("--git-dir", str(env.gate.mirror.path("me/app")), "rev-parse", "refs/gate/handover/1", cwd=env.tmp)
     assert ref == tip
+
+
+def test_repo_setup_takes_the_hash_algorithm_from_the_bundle(env):
+    _no_github(env)
+    bundle, _, tip = _first_push(env, algorithm="sha256")
+    env.gate.dispatch("repo_setup", _request(env, bundle=str(bundle)))
+    assert Setups(env.gate.state).get(1).hash_algorithm == "sha256"
+    assert Handovers(env.gate.state).get(1).sha == tip
+    assert len(tip) == 64
+    assert env.gate.mirror.algorithm("me/app", load_rules(env.cfg)) == "sha256"
+
+
+def test_repo_setup_records_sha1_for_a_sha1_bundle(env):
+    bundle, _, _ = _first_push(env)
+    env.gate.dispatch("repo_setup", _request(env, bundle=str(bundle), hash_algorithm="sha1"))
+    assert Setups(env.gate.state).get(1).hash_algorithm == "sha1"
+
+
+def test_repo_setup_refuses_a_hash_algorithm_the_bundle_does_not_have(env):
+    bundle, _, _ = _first_push(env, algorithm="sha256")
+    with pytest.raises(Refused, match="hash_algorithm is sha1, but the bundle holds sha256 commits"):
+        call(env, "repo_setup", **_request(env, bundle=str(bundle), hash_algorithm="sha1"))
+    assert not list((env.gate.state / "setups").glob("*.json"))
+    assert Handovers(env.gate.state).open() == []
+
+
+def test_repo_setup_hash_algorithm_without_a_bundle(env):
+    _no_github(env)
+    env.gate.dispatch("repo_setup", _request(env, hash_algorithm="sha256"))
+    assert Setups(env.gate.state).get(1).hash_algorithm == "sha256"
+    env.gate.dispatch("repo_setup", _request(env))
+    assert Setups(env.gate.state).get(2).hash_algorithm is None
+
+
+@pytest.mark.parametrize("bad", ["SHA256", "md5", "", 256])
+def test_repo_setup_refuses_an_unknown_hash_algorithm(env, bad):
+    with pytest.raises(Refused, match="hash_algorithm must be sha1 or sha256"):
+        call(env, "repo_setup", **_request(env, hash_algorithm=bad))
+
+
+def test_a_sha256_first_push_replaces_an_empty_sha1_mirror(env):
+    rules = load_rules(env.cfg)
+    env.gate.mirror.sync("me/app", TOKEN, rules, "sha1")  # the mirror holds GitHub's sha1 branches, no handover
+    bundle, _, _ = _first_push(env, algorithm="sha256")
+    call(env, "repo_setup", **_request(env, bundle=str(bundle)))
+    assert env.gate.mirror.algorithm("me/app", rules) == "sha256"
+
+
+def test_a_sha256_first_push_leaves_a_mirror_that_keeps_a_sha1_handover(env):
+    old, _, _ = _first_push(env)
+    call(env, "repo_setup", **_request(env, bundle=str(old)))  # handover 1, kept in a sha1 mirror
+    new = env.ws / "new"
+    new.mkdir()
+    git("init", "-q", "--object-format=sha256", cwd=new)
+    commit(new, "README.md")
+    bundle = env.ws / "new.bundle"
+    git("bundle", "create", "-q", str(bundle), "main", cwd=new)
+    with pytest.raises(Refused, match="still keeps handover 1"):
+        call(env, "repo_setup", **_request(env, bundle=str(bundle)))
+    assert [h.id for h in Handovers(env.gate.state).open()] == [1]
 
 
 def test_repo_setup_bundle_needs_complete_history(env):
