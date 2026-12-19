@@ -699,11 +699,53 @@ def test_a_message_that_is_not_utf8_is_refused_not_decoded(env, checkout, monkey
     git("switch", "-q", "-c", "feat", cwd=checkout)
     (checkout / "a.txt").write_text("x")
     git("add", "a.txt", cwd=checkout)
-    (env.tmp / "msg").write_bytes(b"fix: caf\xe9\n")
-    git("-c", "i18n.commitEncoding=latin1", "commit", "-q", "-F", str(env.tmp / "msg"), cwd=checkout)
-    with pytest.raises(Refused, match="not UTF-8"):
+    git("-c", "i18n.commitEncoding=latin1", "commit", "-q", "-m", "fix: plain ascii", cwd=checkout)
+    with pytest.raises(Refused, match="encoding header names another encoding"):
         push(env, checkout, "feat")
     assert remote_ref(env, "feat") == "" and Handovers(env.state).open() == []
+
+
+def test_the_refusal_names_the_rule_that_was_broken(env, checkout, monkeypatch):
+    styled(env, monkeypatch, attribution="refuse")
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    commit(checkout, "a.txt", message=f"fix: ok\n\n{CLAUDE}")
+    with pytest.raises(Refused, match=r"break me/app's ai_attribution rule:\n"):
+        push(env, checkout, "feat")
+    git("switch", "-q", "-c", "next", "main", cwd=checkout)
+    commit(checkout, "b.txt", message="Fixed it.")
+    with pytest.raises(Refused, match=r"break me/app's commit style \"release-flow\":\n"):
+        push(env, checkout, "next")
+    git("switch", "-q", "-c", "both", "main", cwd=checkout)
+    commit(checkout, "c.txt", message=f"Fixed it.\n\n{CLAUDE}")
+    commit(checkout, "d.txt", message=f"fix: ok\n\n{CLAUDE}")
+    with pytest.raises(Refused, match=r"break me/app's commit style \"release-flow\" and ai_attribution rule:\n"):
+        push(env, checkout, "both")
+
+
+def test_warnings_reach_a_handover(env, checkout, monkeypatch):
+    styled(env, monkeypatch)
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    sha = commit(checkout, ".github/workflows/ci.yml", "on: push", message="fix: a, b")
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "feat")
+    msg = str(e.value)
+    assert "gitgatepush" in msg
+    assert msg.endswith(f"\nWarning: {sha[:12]} fix: a, b: has a comma: one change per subject?")
+
+
+def test_v2_rules_without_a_style_or_attribution_change_nothing(env, checkout, monkeypatch):
+    styled(env, monkeypatch, style=False)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("commit_messages must not be called")
+
+    monkeypatch.setattr(Mirror, "commit_messages", unexpected)
+    git("switch", "-q", "-c", "feat", cwd=checkout)
+    tip = commit(checkout, "a.txt", message=f"Fixed it.\n\n{CLAUDE}")
+    assert push(env, checkout, "feat") == (
+        f"Pushed 1 commit(s) to me/app feat (new -> {tip[:12]}).\n"
+        "Open a pull request: https://github.com/me/app/compare/main...feat"
+    )
 
 
 def test_no_style_no_change(env, checkout, monkeypatch):

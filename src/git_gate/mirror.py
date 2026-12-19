@@ -107,11 +107,12 @@ class Mirror:
 
     def _git(
         self, repo: str, rules: Rules, args: list[str], *, token: str | None = None, check: bool = True,
-        stdin: str | None = None,
+        stdin: str | None = None, binary: bool = False,
     ) -> subprocess.CompletedProcess:  # fmt: skip
         return self.git.run(
-            args, timeout=rules.git_timeout, token=token, git_dir=self.path(repo), check=check, stdin=stdin
-        )
+            args, timeout=rules.git_timeout, token=token, git_dir=self.path(repo), check=check, stdin=stdin,
+            binary=binary,
+        )  # fmt: skip
 
     def _heads(self, repo: str, rules: Rules) -> dict[str, str]:
         out = self._git(repo, rules, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"]).stdout
@@ -286,9 +287,8 @@ class Mirror:
         shas = self._git(repo, rules, ["rev-list", "--reverse", _oid(sha), *_not(bases)]).stdout.split()
         if not shas:
             return []
-        # The text-mode pipe kept every raw byte as a surrogate, which encodes back to the original bytes.
-        raw = self._git(repo, rules, ["cat-file", "--batch"], stdin="\n".join(shas) + "\n").stdout
-        data = raw.encode("utf-8", "surrogateescape")
+        # Bytes, not text: git's sizes count bytes, and the text pipe would turn CR and CRLF into LF.
+        data = self._git(repo, rules, ["cat-file", "--batch"], stdin="\n".join(shas) + "\n", binary=True).stdout
         found, at = [], 0
         for _ in shas:
             end = data.index(b"\n", at)

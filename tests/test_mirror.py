@@ -755,39 +755,58 @@ def test_commit_messages_lists_new_commits_with_parents(env, m, rules, checkout)
     side = commit(checkout, "s.txt", message="feat: side\n\nRefs #1")
     git("switch", "-q", "-c", "topic", "main", cwd=checkout)
     first = commit(checkout, "a.txt", message="fix: first")
+    second = commit(checkout, "b.txt", message="fix: second")
     git("merge", "-q", "--no-ff", "-m", "Merge side", "side", cwd=checkout)
     tip = git("rev-parse", "HEAD", cwd=checkout)
     sha = _imported(env, m, rules, checkout, "topic")
     assert sha == tip
     found = m.commit_messages(REPO, sha, (None, base), rules)
-    assert sorted(found[:2]) == sorted([(first, 1, "fix: first\n"), (side, 1, "feat: side\n\nRefs #1\n")])
-    assert found[2] == (tip, 2, "Merge side\n")
+    assert [c for c in found if c[0] in (first, second)] == [(first, 1, "fix: first\n"), (second, 1, "fix: second\n")]
+    assert (side, 1, "feat: side\n\nRefs #1\n") in found
+    assert found[-1] == (tip, 2, "Merge side\n")
+    assert len(found) == 4
     assert m.commit_messages(REPO, sha, (None, tip), rules) == []
-    assert [c[0] for c in m.commit_messages(REPO, sha, (None, side, first), rules)] == [tip]
-    assert len(m.commit_messages(REPO, sha, (), rules)) == 4  # no exclusions: the base commit too
+    assert [c[0] for c in m.commit_messages(REPO, sha, (None, side, second), rules)] == [tip]
+    assert len(m.commit_messages(REPO, sha, (), rules)) == 5  # no exclusions: the base commit too
 
 
-def test_commit_messages_refuses_non_utf8(env, m, rules, checkout):
+def raw_commit(checkout: Path, message: bytes) -> None:
+    """Commit HEAD's tree on top of HEAD with these exact message bytes (git commit would re-encode them)."""
+    tree, parent = git("rev-parse", "HEAD^{tree}", cwd=checkout), git("rev-parse", "HEAD", cwd=checkout)
+    who = b"t <t@example.com> 1700000000 +0000"
+    raw = b"tree %b\nparent %b\nauthor %b\ncommitter %b\n\n%b" % (tree.encode(), parent.encode(), who, who, message)
+    made = subprocess.run(
+        ["git", "hash-object", "-t", "commit", "-w", "--literally", "--stdin"],
+        cwd=checkout, input=raw, capture_output=True, check=True,
+    )  # fmt: skip
+    git("reset", "-q", "--hard", made.stdout.decode().strip(), cwd=checkout)
+
+
+def test_commit_messages_keeps_carriage_returns_and_its_place(env, m, rules, checkout):
+    """The object sizes git reports are in bytes: a CR in an early commit must not shift the later ones."""
+    git("switch", "-q", "-c", "cr", cwd=checkout)
+    raw_commit(checkout, b"fix: one\r\n\r\nRefs #1\r\nline\rtwo\n")
+    first = git("rev-parse", "HEAD", cwd=checkout)
+    raw_commit(checkout, b"fix: two\n")
+    second = git("rev-parse", "HEAD", cwd=checkout)
+    sha = _imported(env, m, rules, checkout, "cr")
+    found = m.commit_messages(REPO, sha, (None, git("rev-parse", "main", cwd=checkout)), rules)
+    assert found == [(first, 1, "fix: one\r\n\r\nRefs #1\r\nline\rtwo\n"), (second, 1, "fix: two\n")]
+
+
+def test_commit_messages_refuses_a_non_utf8_encoding_header(env, m, rules, checkout):
     git("switch", "-q", "-c", "latin", cwd=checkout)
     (checkout / "a.txt").write_text("x")
     git("add", "a.txt", cwd=checkout)
-    (env.tmp / "msg").write_bytes(b"fix: caf\xe9\n")
-    git("-c", "i18n.commitEncoding=latin1", "commit", "-q", "-F", str(env.tmp / "msg"), cwd=checkout)
+    git("-c", "i18n.commitEncoding=latin1", "commit", "-q", "-m", "fix: plain ascii", cwd=checkout)
     sha = _imported(env, m, rules, checkout, "latin")
-    with pytest.raises(Refused, match="not UTF-8"):
+    with pytest.raises(Refused, match="encoding header names another encoding"):
         m.commit_messages(REPO, sha, (None,), rules)
 
 
 def test_commit_messages_refuses_bad_bytes_without_an_encoding_header(env, m, rules, checkout):
     git("switch", "-q", "-c", "raw", cwd=checkout)
-    tree, parent = git("rev-parse", "HEAD^{tree}", cwd=checkout), git("rev-parse", "HEAD", cwd=checkout)
-    who = b"t <t@example.com> 1700000000 +0000"
-    raw = b"tree %b\nparent %b\nauthor %b\ncommitter %b\n\nfix: caf\xe9\n" % (tree.encode(), parent.encode(), who, who)
-    made = subprocess.run(  # git commit re-encodes a message it is handed; only a raw object keeps the stray byte
-        ["git", "hash-object", "-t", "commit", "-w", "--literally", "--stdin"],
-        cwd=checkout, input=raw, capture_output=True, check=True,
-    )  # fmt: skip
-    git("reset", "-q", "--hard", made.stdout.decode().strip(), cwd=checkout)
+    raw_commit(checkout, b"fix: caf\xe9\n")
     sha = _imported(env, m, rules, checkout, "raw")
     with pytest.raises(Refused, match="bytes that are not UTF-8"):
         m.commit_messages(REPO, sha, (None,), rules)
