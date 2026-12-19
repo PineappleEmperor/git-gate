@@ -344,8 +344,9 @@ class Gate:
                 warnings = []
                 refuse_ai = rules.ai_attribution == "refuse"
                 if repo_rules.style or refuse_ai:
-                    # Not the handover comparison: a commit any branch on GitHub holds was read when it was pushed.
-                    added = self.mirror.commit_messages(repo, sha, tuple(dict.fromkeys(heads.values())), rules)
+                    # Wider than the handover comparison: commits any GitHub branch holds are already
+                    # there, where the agent can't reword them.
+                    added = self.mirror.commit_messages(repo, sha, rules)
                     warnings = _check_messages(repo, repo_rules.style, refuse_ai, added)
                 reasons = [protected] if protected else []
                 advice = []

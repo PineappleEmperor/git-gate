@@ -275,16 +275,15 @@ class Mirror:
         args = ["rev-list", _oid(sha), *(["--not", _oid(base)] if base else [])]
         return self._git(repo, rules, args).stdout.split()
 
-    def commit_messages(
-        self, repo: str, sha: str, exclude: tuple[str | None, ...], rules: Rules
-    ) -> list[tuple[str, int, str]]:
-        """(sha, parent count, message) of the commits reachable from sha and from none of `exclude`, oldest first.
+    def commit_messages(self, repo: str, sha: str, rules: Rules) -> list[tuple[str, int, str]]:
+        """(sha, parent count, message) of the commits reachable from sha and from no mirror branch, oldest first.
+
+        After sync the mirror's branches are GitHub's branches; pushed commits sit under refs/gate/incoming/.
 
         Reads the raw objects, so a message that is not UTF-8, or a header naming another
         encoding, is refused here rather than decoded with replacements and checked as if it were text.
         """
-        bases = tuple(_oid(b) for b in exclude if b)
-        shas = self._git(repo, rules, ["rev-list", "--reverse", _oid(sha), *_not(bases)]).stdout.split()
+        shas = self._git(repo, rules, ["rev-list", "--reverse", _oid(sha), "--not", "--branches"]).stdout.split()
         if not shas:
             return []
         # Bytes, not text: git's sizes count bytes, and the text pipe would turn CR and CRLF into LF.
