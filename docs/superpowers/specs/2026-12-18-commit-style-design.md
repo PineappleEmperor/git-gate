@@ -114,8 +114,8 @@ commit_style = "release-flow"
   letters, matched exactly, which is stricter than the spec's case rule. Required.
 - `title_types`: the types a PR title or squash commit title may use. Same form. Optional; without it,
   `commit_types` applies.
-- `max_length`: 20 to 256, the whole first line in characters. Optional; without it only `MAX_TITLE`
-  (256) applies.
+- `max_length`: 20 to 256, the whole first line in characters. Optional; without it PR titles are
+  limited to 256 (`MAX_TITLE`) and commit subjects have no cap.
 - `lowercase`: the description starts with a lowercase letter. Optional, default false.
 - `refuse_and`: refuse `and` as a whole word, case-sensitive, after the first `: `. Optional, default
   false; when false, `and` is a warning.
@@ -174,10 +174,11 @@ The first line of a commit message, after leading blank lines, is its subject.
 ### `push`
 
 After the bundle is unbundled into the mirror and before the handover decision, the gate reads the
-messages of the commits the push adds: those reachable from the pushed commit and not from the branch
-on GitHub or the default branch's tip, the same comparison `protected_changes` uses. Merge commits (more
-than one parent) are skipped. Subjects are checked against `commit_types`. A message that is not UTF-8
-is a problem.
+messages of the commits the push adds: those reachable from the pushed commit and not from any branch
+on GitHub (the mirror's heads after sync). This is wider than the comparison `protected_changes` uses,
+the branch and the default branch's tip, because a commit on any GitHub branch was read when it was
+pushed. Merge commits (more than one parent) skip the style checks. Subjects are checked against
+`commit_types`. A message that is not UTF-8 is a problem.
 
 If any commit has a problem, the push is refused, not handed over, with one line per commit:
 
