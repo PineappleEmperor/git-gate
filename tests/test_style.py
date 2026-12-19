@@ -306,6 +306,7 @@ PARITY = [
     "fix: x\n\nFixes #1\nRefs #2\nResolves #3",
     "fix: x\n\n\n\nRefs #3",
     "fix: x\n\nsome narrative",
+    "fix: x\n\n ",
     "fix: x\nnarrative right below",
     "fix: x\n\nnote:nospace",
     "fix: x\n\n  indented: trailer",

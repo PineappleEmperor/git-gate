@@ -144,6 +144,8 @@ def parse_style(name: str, entry: object) -> CommitStyle:
 
 def split(text: str) -> tuple[str, str]:
     """The subject (the first line after leading blank lines) and everything below it."""
+    # Drops leading blank and whitespace-only lines, unlike the hook, which reads the first non-# line even
+    # if blank. Git's commit cleanup removes them, so pushed messages never start with one.
     lines = text.split("\n")
     while lines and not lines[0].strip():
         lines.pop(0)
