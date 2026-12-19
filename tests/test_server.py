@@ -32,6 +32,13 @@ def test_tools_registered(env):
     assert names == TOOLS
 
 
+def test_instructions_mention_commit_styles():
+    assert (
+        "A repository may have a commit style: push, pr_write and any merge tool refuse commits and titles that"
+        " break it and say what to fix; reword unpushed commits locally."
+    ) in INSTRUCTIONS
+
+
 def test_pr_and_issue_are_not_registered(env):
     names = {t.name for t in anyio.run(build(env.gate).list_tools)}
     assert not names & {"pr", "issue"}

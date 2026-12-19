@@ -88,6 +88,9 @@ escapes and control characters.
   before every call. See [Actions policies](#actions-policies).
 - `pr_merge(repo, number, sha, title, body_file?, deploys?, delete_branch?)`: squash-merges a pull
   request. Listed only in sessions that may merge. See [Merging](#merging).
+- A repo may have a [commit style](#commit-styles). Then `push` refuses new commits that break it,
+  and `pr_write` (`create`, `edit`) and `pr_merge` refuse titles and bodies that break it. Each
+  refusal says what to fix, and nothing is sent to GitHub first.
 
 With `wait=true`, `checks` and `run` poll GitHub inside the one call: every 15 s, then 30 s, then
 every 60 s, until nothing is queued or in progress. A rate limit is waited out rather than failing:
@@ -267,6 +270,7 @@ gitgaterules grant <folder> read|write <repo|@group>
 gitgaterules revoke <folder> <repo|@group>         # its merge entry too
 gitgaterules grant|revoke <folder> merge <repo>
 gitgaterules no-ci <repo> on|off
+gitgaterules commit-style <repo> <style|none>
 gitgaterules add-session <folder> [--repo <owner/name>]
 gitgaterules remove-session <folder>
 gitgaterules group <name> add|remove <repo|@group>
@@ -282,6 +286,89 @@ atomically (0600), and prints the diff. A symlinked `rules.toml` is written thro
 written in one fixed, sorted order with a header saying `gitgaterules` manages it, and **comments are
 not kept**: keep notes elsewhere, or edit by hand and run `gitgaterules check`. Backups pile up;
 delete old ones yourself.
+
+### Commit styles
+
+A repo can follow a commit style, so that commit subjects and PR titles stay short and plain. Styles
+need a v2 rules file. Each is a table in `[commit_styles]`, and a repo names one with `commit_style`.
+A repo without `commit_style` is not checked and its replies do not change.
+
+```toml
+[commit_styles.release-flow]
+commit_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test"]
+title_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "style", "test"]
+max_length = 72
+lowercase = true
+refuse_and = true
+refuse_words = ["actually", "finally", "just", "magic", "nice", "nobody", "properly", "really", "simply", "somehow", "stuff"]
+breaking = "bang"
+body = "trailers"
+
+[repos."PineappleEmperor/ha-skills"]
+commit_style = "release-flow"
+```
+
+Keys of a style:
+
+- `commit_types`: the types a commit subject may use on push. 1 to 50 unique names of lowercase
+  letters. Required.
+- `title_types`: the types a PR title or squash commit title may use. Same form. Without it,
+  `commit_types` applies.
+- `max_length`: 20 to 256, the whole first line, in characters. Without it only 256 applies.
+- `lowercase`: the description after `: ` starts with a lowercase letter. Default false.
+- `refuse_and`: refuse `and` as a whole word, case-sensitive, after the first `: `. Default false;
+  then `and` is a warning.
+- `refuse_words`: up to 100 unique words of letters only, refused anywhere in the subject as whole
+  words, ignoring case. Default none.
+- `breaking`: `"either"` accepts `!`, a `BREAKING CHANGE:` footer or both. `"bang"` refuses the
+  footer, so `!` is the only mark. Default `"either"`.
+- `body`: `"any"` allows any commit body. `"trailers"` allows only blank lines, trailers
+  (`Name: value`) and lines starting `Closes #`, `Refs #`, `Fixes #` or `Resolves #`. Default `"any"`.
+- `empty_body`: a PR body must be empty. Default false.
+- `max_body_length`: a cap on a PR body, from 1 to 65536. Without it GitHub's limit applies.
+
+Under every style the first line must be `<type>[(scope)][!]: <description>`, may not end in a
+period, and a scope must match `[a-z0-9._/-]+`.
+
+What is checked, and where:
+
+- `push` checks the commits the push adds, from the gate's own mirror. Merge commits are skipped. A
+  subject starting `Merge `, `Revert `, `fixup! ` or `squash! ` is checked for length only. A message
+  that is not UTF-8 is refused. A style refusal is a plain refusal, never a handover, and is decided
+  first: the refusal names each commit and its reasons, and the commits are not on GitHub, so reword
+  them locally and push again. It starts
+  `Not pushed: N commit(s) break <repo>'s commit style "<name>"`.
+- `pr_write` `create` and `edit` check the title against `title_types` and the body against
+  `empty_body`, `max_body_length` and `ai_attribution`. `pr_merge` checks its `title` against
+  `title_types`, and its body as the squash commit's message. Titles get no exemption for `Merge `
+  and the like. Other actions take no text and are not checked.
+- Softer signs of prose come back as `Warning: ...` lines after the reply: a comma or `;`, `so`,
+  `because`, `which` or `once`, a leading `a`, `an` or `the`, a dash, and `and` when it is not
+  refused. A warning never refuses.
+
+The `release-flow` style above gives the answer of release-flow's `.githooks/commit-msg`.
+
+`ai_attribution` is a top-level setting, `"allow"` by default:
+
+```toml
+ai_attribution = "refuse"
+```
+
+With `"refuse"`, every commit a push adds, and every PR title, PR body and merge title and body that
+`pr_write` and `pr_merge` check, is refused if a line credits an AI tool: a `Co-Authored-By:` trailer
+naming Claude, Anthropic, Gemini, Antigravity, Copilot, Codex, ChatGPT or OpenAI, a `Claude-Session:`
+trailer, `Generated with` beside one of those names or `Claude Code`, or `noreply@anthropic.com`. It
+applies with or without a `commit_style`, and to `Merge `, `Revert `, `fixup! ` and `squash! `
+commits too. Claude Code adds such lines unless its `attribution` setting is cleared, so clear it
+first, at the top level of `~/.claude/settings.json`, or every commit its agents make is refused:
+
+```json
+{"attribution": {"commit": "", "pr": "", "sessionUrl": false}}
+```
+
+Styles are edited by hand. Set or clear a repo's style with
+`gitgaterules commit-style <owner/name> <style|none>`, then run `gitgaterules check`: it reports a
+repo that names an unknown style and warns about a style no repo uses.
 
 ### Moving from v1
 

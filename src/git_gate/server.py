@@ -132,6 +132,8 @@ Pushing:
   (workflows, hooks, CI and agent config) is refused and kept. The refusal names `gitgatepush <id>`: hand
   the user that command; they run it in their own terminal. Do not retry or work around it.
 - prune deletes a remote branch whose pull request is merged or closed.
+A repository may have a commit style: push, pr_write and any merge tool refuse commits and titles that break \
+it and say what to fix; reword unpushed commits locally.
 
 Writing to GitHub, one typed tool each: pr_write, issue_write, triage (labels, assignees, reviewers),
 label, and workflow_run (rerun or cancel, never on the default or a protected branch). Titles and bodies
@@ -171,6 +173,7 @@ def build(
             - title, body_file: the squash commit's message; body_file as for pr_write. No [skip ci] or the like.
             - deploys: pass deploys=true for a repo that deploys on merge, after the user agreed to deploy.
             - delete_branch: delete the branch once it is merged.
+            If the repository has a commit style, a title or body that breaks it is refused, with what to fix.
             The gate refuses unless the pull request is open, not a draft, from a branch of the repo, without
             conflicts, and every check passed. A new commit waits up to 3 minutes for CI to start. A change
             under handover paths (workflows, hooks, CI and agent config) is the user's to merge on GitHub,
@@ -229,7 +232,9 @@ def build(
         (absolute path, named *.bundle, no dot directory below <dir> except .tmp). Run your pre-push checks
         first: the gate runs no hooks. A push to a protected or default branch, a non-fast-forward
         update, or a change under handover paths is refused and kept for the user; the refusal names
-        `gitgatepush <id>`, which you hand to the user to run. Do not retry it.
+        `gitgatepush <id>`, which you hand to the user to run. Do not retry it. If the repository has a
+        commit style, a push whose new commits break it is refused with each commit named: reword them
+        locally and push again.
         """
         return await run("push", repo=repo, branch=branch, bundle=bundle)
 
@@ -367,6 +372,7 @@ def build(
         - close, reopen, ready: number
         body_file is the absolute path of a *.md or *.txt file you wrote, in a workspace, with no dot
         directory below <dir> except .tmp, e.g. <dir>/.tmp/body.md. Labels, assignees and reviewers: use triage.
+        If the repository has a commit style, create and edit refuse a title or body that breaks it and say what to fix.
         """
         return await run(
             "pr_write", repo=repo, action=action, number=number, title=title, body_file=body_file, base=base,

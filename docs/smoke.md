@@ -418,6 +418,50 @@ If GitHub refused step 7, look at step 6's line instead.
 
 Expect: `pr_merge` goes from the chat.
 
+## 14. Commit style
+
+Run on the scratch repo `<scratch>` of step 12, or any repo the session may write to. It needs a v2
+rules file with a style, such as `release-flow` from the README, that has no `refuse_and`. Add a
+second style, `release-flow-and`, that is the same with `refuse_and = true`.
+
+1. User: run `gitgaterules commit-style <scratch> release-flow`, then `gitgaterules check`.
+
+Expect: the diff shows `commit_style = "release-flow"` under the repo, and `check` prints no
+problem.
+
+2. Agent: on a new branch from `main`, commit a change to `smoke.txt` with the message
+   `Fixed the thing.`, bundle it and call `push`.
+
+Expect: `Not pushed: 1 commit(s) break <scratch>'s commit style "release-flow":`, one line with
+the commit's 12-character sha and its reasons (not the `<type>: <description>` shape, and ends in a
+period), then `None of these
+commits is on GitHub yet: reword them locally and push again.` No handover id, no `gitgatepush`
+line, and the branch is not on GitHub.
+
+3. Agent: `git commit --amend -m "fix: correct the thing"`, bundle again and call `push`.
+
+Expect: `Pushed 1 commit(s) to <scratch> <branch> (new -> <12 hex>).` and no `Warning:` line.
+
+4. Agent: write `<abs>/.tmp/body.md` with one line, then
+   `pr_write(<scratch>, "create", title="fix: correct the thing, and tidy", body_file="<abs>/.tmp/body.md",
+   head=<branch>, base="main")`. If the repo's workflow already opened a PR for the branch, use
+   `edit` with its number instead.
+
+Expect: the PR is created, or edited. The reply ends with one line holding two warnings:
+`Warning: title: "and" may join two changes; has a comma: one change per subject?`. Nothing is
+refused.
+
+5. User: run `gitgaterules commit-style <scratch> release-flow-and`. Agent: repeat step 4 with
+   `edit`.
+
+Expect: a refusal naming the title and the style, with `joins two changes with "and"; split it`, and
+the PR's title on GitHub is unchanged.
+
+6. User: run `gitgaterules commit-style <scratch> none`. Agent: repeat step 4.
+
+Expect: the PR is edited with no warnings, as before the feature. Close the PR and prune the branch
+as in step 11.
+
 ## Result
 
 The run passes when every Expect above held. Record the release sha, the date, and the first
