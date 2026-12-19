@@ -42,7 +42,7 @@ sandbox.
 | `push(repo, branch)` | Pushes the branch to the explicit URL. | Repo allowlist; never a protected branch; fast-forward only; refuses commits touching `.github/workflows/` with a handover message; no tags; no force. |
 | `prune(repo, branch)` | Deletes a remote branch. | PR merged or closed; branch not protected. |
 | `gh(repo, args)` | Runs the real `gh` with `-R <repo>` forced and the gate's own `GH_CONFIG_DIR`. | Subcommand allowlist (includes `run watch`); `gh api` GET-only or excluded. |
-| `repo_setup(repo, description, topics, ruleset_file, bundle?, secrets?, policy_file?)` | Validates and stores a setup request; answers with `gitgatesetup <id>`. | Write access to the repo; never calls GitHub. |
+| `repo_setup(repo, description, topics, ruleset_file, bundle?, secrets?, policy_file?, hash_algorithm?)` | Validates and stores a setup request; answers with `gitgatesetup <id>`. | Write access to the repo; never calls GitHub. |
 | `actions_policy(repo, policy_file)` | Validates and stores a policy-only setup request; answers with `gitgatesetup <id>`. | Write access to the repo; never calls GitHub. |
 
 Force-push, tags, and workflow-file commits stay manual: the user pushes over SSH.
@@ -194,9 +194,33 @@ Creating a repo and its settings needs administration rights the gate's token do
   `Re-run: gitgatesetup <id>` and the setup stays open) and `refused`. A refusal while reading the
   changes back is `open`: the run prints `Reading the changes back failed: <reason>` and
   `Setup <id> stays open. Re-run: gitgatesetup <id>`.
+- Hash algorithm: `repo_setup` records `sha1`, `sha256` or none. With a bundle it is the bundle's,
+  read from the length of the commit ID `git bundle list-heads` prints (40 or 64), and a
+  `hash_algorithm` that differs is refused; the mirror is switched to that format before the bundle is
+  imported. An absent repository is created with `hash_algorithm` in the `POST /user/repos` body, sent
+  only when the request names one. For an existing repository the survey reads
+  `GET /repos/{repo}/hash-algorithm`, only when the request names one; a different answer is an item
+  with no apply (`<have>, not <want>; GitHub cannot change it after creation`), and a pending first push
+  becomes `not pushed: ...`. GitHub's docs name no permission for that endpoint, so a 403 or 404 leaves
+  the item unread (`unreadable by the setup app (<status>); the app may lack a permission`), the setup
+  open, and `main` free to go out. The gate's own token reads it (checked on github.com, December 2026).
 - Personal account only: the repo owner must equal the signed-in user's `login`.
 - Out of scope: reading or writing secret values, and local clone settings such as `core.hooksPath`.
 - GitHub attributes changes to the user; the app's name appears only in their security log.
+
+## SHA-256 repositories
+
+GitHub lets a new repository use SHA-256 (preview, December 2026; `hash_algorithm` on repository
+creation, fixed after). `git init` followed by `git fetch` from such a repository fails with
+`mismatched algorithms`, while `git clone` follows the remote. The gate never runs `git clone`, so it
+reads `GET /repos/{owner}/{repo}/hash-algorithm` with its token and passes `--object-format` to
+`git init`: for an agent's clone on every `clone` call, and for its mirror before every sync
+(`fetch`, `push`, `pr_merge`). A mirror in the other format holds only copies of GitHub's branches,
+so it is deleted and made again, empty. One that keeps a handover's commit under
+`refs/gate/handover/` is refused instead, until the handover is pushed or expires. A pushed bundle
+whose commit ID length does not match the mirror's format is refused before it is verified. Commit
+IDs are 40 or 64 hex digits wherever the gate checks one. The commit style check on `push` reads
+commits by their full ID from `git cat-file --batch`, which works for either format.
 
 ## Running git in place safely
 
