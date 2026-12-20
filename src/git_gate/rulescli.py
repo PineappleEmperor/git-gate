@@ -4,6 +4,7 @@ The user runs it outside the sandbox; the gate exposes no tool for it. It reads 
 same `check_rules` the gate loads them with, so what it accepts is what the gate accepts.
 """
 
+import copy
 import difflib
 import os
 import re
@@ -28,11 +29,12 @@ from git_gate.config import (
     check_rules,
     config_dir,
     label,
+    parse_groups,
     toml_key,
     toml_string,
     valid_repo,
 )
-from git_gate.style import STYLE_KEYS
+from git_gate.style import BUILT_IN_TABLES, CONVENTIONAL_TYPES, STYLE_KEYS, STYLE_KINDS
 
 USAGE = """\
 usage: gitgaterules <command>
@@ -44,7 +46,13 @@ usage: gitgaterules <command>
   grant <folder> merge <repo>              let a session merge pull requests in a repo it can write
   revoke <folder> merge <repo>             stop that, and leave its other grants alone
   no-ci <repo> on|off                      let pull requests there merge without any checks
-  commit-style <repo> <style|none>         set the [commit_styles] entry a repo's commits and titles must follow
+  commit-style <repo|@group> <style|none>  set the style a repo's (or each group repo's) commits and titles follow
+  style list                               the built-in styles and [commit_styles], and the repos naming each
+  style show <style>                       one style's settings
+  style add <name> [--from <style>]        make a style: a copy of <style>, or the conventional types alone
+  style set <name> <key> <value>...        change a setting (lists take several values; see style show)
+  style unset <name> <key>                 drop a setting back to its default
+  style remove <name>                      remove a style no repo names
   add-session <folder> [--repo <repo>]     make a project folder a session, with its own repo
   remove-session <folder>                  remove a session
   group <name> add|remove <repo|@group>    change a group, making it if it is new
@@ -535,6 +543,20 @@ def cmd_no_ci(args: list[str], say) -> int:
     return _edit(say, change)[0]
 
 
+def _group_repos(data: dict, target: str) -> tuple[str, ...]:
+    """The repos of the group `target` names (@name), nested groups expanded, as [groups] spells them."""
+    table = data.get("groups", {})
+    problems: list = []
+    groups = parse_groups(table if isinstance(table, dict) else {}, problems)
+    if problems:
+        raise EditError(f"[groups] has problems ({shown(problems[0].text)}); run gitgaterules check.")
+    if target[1:] not in groups:
+        raise EditError(f"{shown(target)} names no group in [groups].")
+    if not groups[target[1:]]:
+        raise EditError(f"{shown(target)} holds no repos.")
+    return groups[target[1:]]
+
+
 def cmd_commit_style(args: list[str], say) -> int:
     if len(args) != 2:
         return _usage(say)
@@ -544,16 +566,217 @@ def cmd_commit_style(args: list[str], say) -> int:
         repos = data.setdefault("repos", {})
         if not isinstance(repos, dict):
             raise EditError("repos is not a table; fix it by hand, then run gitgaterules check.")
-        name = next((n for n in repos if n.lower() == _repo(target).lower()), target)
-        options = repos.setdefault(name, {})
-        if not isinstance(options, dict):
-            raise EditError(f"{label('repos', name)} is not a table; fix it by hand.")
-        if style == "none":
-            options.pop("commit_style", None)
-            if not options:
-                del repos[name]
+        names = _group_repos(data, target) if target.startswith("@") else (_repo(target),)
+        for repo in names:
+            name = next((n for n in repos if n.lower() == repo.lower()), repo)
+            options = repos.setdefault(name, {})
+            if not isinstance(options, dict):
+                raise EditError(f"{label('repos', name)} is not a table; fix it by hand.")
+            if style == "none":
+                options.pop("commit_style", None)
+                if not options:
+                    del repos[name]
+            else:
+                options["commit_style"] = style
+        if not target.startswith("@"):
+            return ""
+        return (
+            f"Setting {len(names)} repos of {shown(target)}: {', '.join(shown(n) for n in names)}. "
+            "A repo added to the group later needs this command again."
+        )
+
+    return _edit(say, change)[0]
+
+
+# --- style ---------------------------------------------------------------------------------------
+
+STYLE_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _file_styles(data: dict) -> dict:
+    table = data.setdefault("commit_styles", {})
+    if not isinstance(table, dict):
+        raise EditError("commit_styles is not a table; fix it by hand, then run gitgaterules check.")
+    return table
+
+
+def _naming(data: dict, style: str) -> list[str]:
+    """The repos in [repos] whose commit_style is `style`."""
+    repos = data.get("repos", {})
+    if not isinstance(repos, dict):
+        return []
+    return sorted(n for n, o in repos.items() if isinstance(o, dict) and o.get("commit_style") == style)
+
+
+def _own_style(data: dict, name: str) -> dict:
+    """The [commit_styles] table `name`, or EditError saying why it cannot be edited."""
+    table = _file_styles(data).get(name)
+    if isinstance(table, dict):
+        return table
+    if table is not None:
+        raise EditError(f"{label('commit_styles', name)} is not a table; fix it by hand.")
+    if name in BUILT_IN_TABLES:
+        raise EditError(
+            f"{shown(name)} is built in and cannot be changed. Copy it and change the copy: "
+            f"gitgaterules style add <new name> --from {shown(name)}"
+        )
+    raise EditError(f"No style {shown(name)}; gitgaterules style list names them.")
+
+
+def _style_value(key: str, values: list[str]) -> object:
+    """A setting's value from the command line, in the form the rules file holds it."""
+    kind = STYLE_KINDS[key]
+    if kind == "list":
+        return [v for value in values for v in value.split(",") if v]
+    if len(values) != 1:
+        raise EditError(f"{key} takes one value.")
+    value = values[0]
+    if kind == "flag":
+        if value not in ("true", "false"):
+            raise EditError(f"{key} takes true or false.")
+        return value == "true"
+    if kind == "number":
+        if not value.isdigit():
+            raise EditError(f"{key} takes a whole number.")
+        return int(value)
+    return value
+
+
+def _style_list(say) -> int:
+    loaded = _load(rules_path(), say)
+    if loaded is None:
+        return 1
+    text, checked = loaded
+    if checked.problems:
+        _say_problems(checked, text, say)
+        return 1
+    data = tomllib.loads(text)
+    own = data.get("commit_styles", {})
+    rows = []
+    for name in [*BUILT_IN_TABLES, *sorted(n for n in own if n not in BUILT_IN_TABLES)]:
+        if name in own:
+            source = "[commit_styles], replaces the built-in" if name in BUILT_IN_TABLES else "[commit_styles]"
         else:
-            options["commit_style"] = style
+            source = "built in"
+        rows.append((name, source, ", ".join(_naming(data, name)) or "-"))
+    width = max(len(r[0]) for r in rows)
+    middle = max(len(r[1]) for r in rows)
+    for name, source, repos in rows:
+        say(f"{shown(name):<{width}}  {source:<{middle}}  {shown(repos)}")
+    return 0
+
+
+def _style_show(name: str, say) -> int:
+    loaded = _load(rules_path(), say)
+    if loaded is None:
+        return 1
+    text, checked = loaded
+    if checked.problems:
+        _say_problems(checked, text, say)
+        return 1
+    own = tomllib.loads(text).get("commit_styles", {})
+    if isinstance(own.get(name), dict):
+        table, source = own[name], "[commit_styles]"
+    elif name in BUILT_IN_TABLES:
+        table, source = BUILT_IN_TABLES[name], "built in"
+    else:
+        say(f"No style {shown(name)}; gitgaterules style list names them.")
+        return 1
+    say(f"{shown(name)} ({source})")
+    try:
+        lines = _entries_of("commit_styles", table, STYLE_KEYS, label("commit_styles", name))
+    except EditError as e:
+        say(str(e))
+        return 1
+    for line in lines:
+        say(line)
+    defaults = [k for k in STYLE_KEYS if k not in table]
+    if defaults:
+        say(f"At their defaults: {', '.join(defaults)}.")
+    return 0
+
+
+def cmd_style(args: list[str], say) -> int:
+    action, rest = (args[0], args[1:]) if args else ("", [])
+    if action == "list" and not rest:
+        return _style_list(say)
+    if action == "show" and len(rest) == 1:
+        return _style_show(rest[0], say)
+    if action == "add" and (len(rest) == 1 or (len(rest) == 3 and rest[1] == "--from")):
+        return _style_add(rest[0], rest[2] if len(rest) == 3 else None, say)
+    if action == "set" and len(rest) >= 3:
+        return _style_set(rest[0], rest[1], rest[2:], say)
+    if action == "unset" and len(rest) == 2:
+        return _style_unset(rest[0], rest[1], say)
+    if action == "remove" and len(rest) == 1:
+        return _style_remove(rest[0], say)
+    return _usage(say)
+
+
+def _style_add(name: str, source: str | None, say) -> int:
+    def change(data: dict) -> str:
+        own = _file_styles(data)
+        if not STYLE_NAME_RE.fullmatch(name):
+            raise EditError(f"{shown(name)!r} is not a style name: use letters, digits, - and _.")
+        if name in own:
+            raise EditError(f"{label('commit_styles', name)} already exists; gitgaterules style set changes it.")
+        if source is None:
+            if name in BUILT_IN_TABLES:
+                raise EditError(
+                    f"{shown(name)} is built in. To change it for every repo naming it, copy it under its own "
+                    f"name: gitgaterules style add {shown(name)} --from {shown(name)}"
+                )
+            own[name] = {"commit_types": list(CONVENTIONAL_TYPES)}
+            return ""
+        if isinstance(own.get(source), dict):
+            own[name] = copy.deepcopy(own[source])
+        elif source in BUILT_IN_TABLES:
+            own[name] = copy.deepcopy(BUILT_IN_TABLES[source])
+        else:
+            raise EditError(f"No style {shown(source)}; gitgaterules style list names them.")
+        return ""
+
+    return _edit(say, change)[0]
+
+
+def _style_set(name: str, key: str, values: list[str], say) -> int:
+    def change(data: dict) -> str:
+        table = _own_style(data, name)
+        if key not in STYLE_KINDS:
+            raise EditError(f"A style has no setting {shown(key)}; the settings are: {', '.join(STYLE_KEYS)}.")
+        table[key] = _style_value(key, values)
+        return ""
+
+    return _edit(say, change)[0]
+
+
+def _style_unset(name: str, key: str, say) -> int:
+    def change(data: dict) -> str:
+        table = _own_style(data, name)
+        if key == "commit_types":
+            raise EditError(f"A style needs commit_types; gitgaterules style set {shown(name)} commit_types ...")
+        if key not in table:
+            raise EditError(f"{label('commit_styles', name)} does not set {shown(key)}.")
+        del table[key]
+        return ""
+
+    return _edit(say, change)[0]
+
+
+def _style_remove(name: str, say) -> int:
+    def change(data: dict) -> str:
+        _own_style(data, name)
+        naming = _naming(data, name)
+        if naming and name not in BUILT_IN_TABLES:
+            raise EditError(
+                f"{label('commit_styles', name)} is named by {', '.join(shown(n) for n in naming)}; give those "
+                "another style first (gitgaterules commit-style <repo> <style|none>)."
+            )
+        del data["commit_styles"][name]
+        if not data["commit_styles"]:
+            del data["commit_styles"]
+        if naming:
+            return f"{', '.join(shown(n) for n in naming)} now follows the built-in {shown(name)}."
         return ""
 
     return _edit(say, change)[0]
@@ -942,6 +1165,7 @@ COMMANDS = {
     "group": cmd_group,
     "no-ci": cmd_no_ci,
     "commit-style": cmd_commit_style,
+    "style": cmd_style,
 }
 
 
