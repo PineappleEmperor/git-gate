@@ -50,7 +50,9 @@ Force-push, tags, and workflow-file commits stay manual: the user pushes over SS
 ## Commit style on push
 
 A repo that names a `commit_style` in `rules.toml` (see the README), or any repo when `ai_attribution`
-is `"refuse"`, has its new commits checked inside `push`. The check sits after the bundle is imported
+is `"refuse"`, has its new commits checked inside `push`. The style is a `[commit_styles]` table of
+that name, or else one of the styles built into `style.py` (`release-flow`, `release-flow-lenient`);
+a table replaces a built-in of its name, and the loader warns that it does. The check sits after the bundle is imported
 into the gate's mirror and after the stale-branch check, and before the handover decision.
 
 - The commits are those reachable from the pushed commit and from no branch on GitHub (the mirror's

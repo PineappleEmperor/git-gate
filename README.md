@@ -285,7 +285,8 @@ gitgaterules grant <folder> read|write <repo|@group>
 gitgaterules revoke <folder> <repo|@group>         # its merge entry too
 gitgaterules grant|revoke <folder> merge <repo>
 gitgaterules no-ci <repo> on|off
-gitgaterules commit-style <repo> <style|none>
+gitgaterules commit-style <repo|@group> <style|none>
+gitgaterules style list|show|add|set|unset|remove ...  # see Commit styles
 gitgaterules add-session <folder> [--repo <owner/name>]
 gitgaterules remove-session <folder>
 gitgaterules group <name> add|remove <repo|@group>
@@ -305,22 +306,79 @@ delete old ones yourself.
 ### Commit styles
 
 A repo can follow a commit style, so that commit subjects and PR titles stay short and plain. Styles
-need a v2 rules file. Each is a table in `[commit_styles]`, and a repo names one with `commit_style`.
-A repo without `commit_style` is not checked and its replies do not change.
+need a v2 rules file. A repo without a style is not checked and its replies do not change.
+
+Two styles are built in, so a repo can use them with no `[commit_styles]` table:
+
+- `release-flow` gives the answer of release-flow's `.githooks/commit-msg`, except for AI
+  attribution (see `ai_attribution` below). Its settings are those of the table below.
+- `release-flow-lenient` is the same, except that `and` in a subject is a warning instead of a
+  refusal.
+
+```bash
+gitgaterules commit-style me/app release-flow      # one repo
+gitgaterules commit-style @mine release-flow       # every repo of a group, as it stands now
+gitgaterules commit-style me/app none              # stop checking it
+```
+
+A style of your own is a table in `[commit_styles]`, made and changed with `gitgaterules style`:
+
+```bash
+gitgaterules style list                            # every style, and the repos naming each
+gitgaterules style show release-flow               # its settings, as a table
+gitgaterules style add house --from release-flow   # a copy to change; without --from, commit_types alone
+gitgaterules style set house max_length 60
+gitgaterules style set house refuse_words just really simply
+gitgaterules style unset house max_length          # back to the default
+gitgaterules style remove house                    # only once no repo names it
+```
+
+`style set` takes a list setting as several values (or comma-separated), a true/false setting as
+`true` or `false`, and the rest as one value. Built-in styles cannot be changed. A table with a
+built-in's name (`style add release-flow --from release-flow`, then `style set`) replaces it for
+every repo naming it, and `gitgaterules check` warns that it does. `style remove` on that table
+puts the built-in back. A repo added to a group later needs `commit-style @group` again.
+
+The tables gitgaterules writes look like this one, which holds the built-in `release-flow`'s
+settings:
 
 ```toml
-[commit_styles.release-flow]
-commit_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test"]
+[commit_styles.house]
+commit_types = [
+    "build",
+    "chore",
+    "ci",
+    "docs",
+    "feat",
+    "fix",
+    "perf",
+    "refactor",
+    "revert",
+    "style",
+    "test",
+]
 title_types = ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "style", "test"]
 max_length = 72
 lowercase = true
 refuse_and = true
-refuse_words = ["actually", "finally", "just", "magic", "nice", "nobody", "properly", "really", "simply", "somehow", "stuff"]
+refuse_words = [
+    "actually",
+    "finally",
+    "just",
+    "magic",
+    "nice",
+    "nobody",
+    "properly",
+    "really",
+    "simply",
+    "somehow",
+    "stuff",
+]
 breaking = "bang"
 body = "trailers"
 
 [repos."PineappleEmperor/ha-skills"]
-commit_style = "release-flow"
+commit_style = "house"
 ```
 
 Keys of a style:
@@ -362,9 +420,8 @@ What is checked, and where:
   `because`, `which` or `once`, a leading `a`, `an` or `the`, a dash, and `and` when it is not
   refused. A warning never refuses.
 
-The `release-flow` style above gives the answer of release-flow's `.githooks/commit-msg`, except for
-AI attribution. The gate refuses that only with `ai_attribution = "refuse"`, and its list of names
-is wider than the hook's.
+The hook also refuses AI attribution. The gate refuses it only with `ai_attribution = "refuse"`, and
+its list of names is wider than the hook's.
 
 `ai_attribution` is a top-level setting, `"allow"` by default:
 
@@ -385,9 +442,10 @@ agents make is refused:
 {"attribution": {"commit": "", "pr": "", "sessionUrl": false}}
 ```
 
-Styles are edited by hand. Set or clear a repo's style with
-`gitgaterules commit-style <owner/name> <style|none>`, then run `gitgaterules check`: it reports a
-repo that names an unknown style and warns about a style no repo uses.
+Every `commit-style` and `style` edit is checked like any other gitgaterules edit, so a file with a
+repo naming an unknown style, or a style with a bad setting, is never written. `gitgaterules check`
+also warns about a `[commit_styles]` table no repo names. Editing by hand still works; run
+`gitgaterules check` afterwards.
 
 ### Moving from v1
 
