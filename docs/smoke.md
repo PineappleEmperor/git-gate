@@ -453,11 +453,11 @@ Expect: the PR is created, or edited. The reply ends with one line holding two w
 `Warning: title: "and" may join two changes; has a comma: one change per subject?`. Nothing is
 refused.
 
-5. User: run `gitgaterules commit-style <scratch> release-flow-and`. Agent: repeat step 4 with
-   `edit`.
+5. User: run `gitgaterules commit-style <scratch> release-flow-and`. Agent: `edit` the PR with the
+   title `fix: correct the thing and tidy it` (a new title, so an unchanged one shows the refusal).
 
 Expect: a refusal naming the title and the style, with `joins two changes with "and"; split it`, and
-the PR's title on GitHub is unchanged.
+the PR's title on GitHub is still step 4's `fix: correct the thing, and tidy`.
 
 6. User: run `gitgaterules commit-style <scratch> none`. Agent: repeat step 4.
 
