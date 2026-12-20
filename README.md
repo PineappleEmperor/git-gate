@@ -289,7 +289,9 @@ gitgaterules commit-style <repo|@group> <style|none>
 gitgaterules style list|show|add|set|unset|remove ...  # see Commit styles
 gitgaterules add-session <folder> [--repo <owner/name>]
 gitgaterules remove-session <folder>
-gitgaterules group <name> add|remove <repo|@group>
+gitgaterules group <name> add|remove <repo|@group>  # removing the last entry deletes the group,
+                                                    # unless a session or group still names it
+gitgaterules group <name> remove                    # delete an empty group
 gitgaterules migrate [--write]
 ```
 

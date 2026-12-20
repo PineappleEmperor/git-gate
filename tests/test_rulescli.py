@@ -336,6 +336,31 @@ def test_group_add_and_remove(cfg, tmp_path):
         load_rules(cfg).scoped(f"{tmp_path}/crown").access("me/frond")
 
 
+def test_removing_a_groups_last_repo_deletes_the_group(cfg):
+    write(cfg, PINEAPPLE + "")
+    assert run("group", "fresh", "add", "me/y")[0] == 0
+    code, out = run("group", "fresh", "remove", "me/y")
+    assert code == 0, out
+    assert "fresh" not in tomllib.loads((cfg / "rules.toml").read_text())["groups"]
+    assert "[groups] fresh is empty, so it is gone." in out
+
+
+def test_removing_the_last_repo_of_a_group_still_named_keeps_it_empty(cfg):
+    write(cfg, PINEAPPLE)
+    code, out = run("group", "reads", "remove", "up/core")
+    assert code == 0, out
+    assert tomllib.loads((cfg / "rules.toml").read_text())["groups"]["reads"] == []
+    assert "[groups] reads is empty; it stays, because these still name @reads:" in out
+    assert "core" in out and "skills" in out
+
+
+def test_an_empty_group_left_by_hand_can_be_removed(cfg):
+    write(cfg, PINEAPPLE.replace('reads = ["up/core"]', 'reads = ["up/core"]\nleft = []'))
+    code, out = run("group", "left", "remove")
+    assert code == 0, out
+    assert "left" not in tomllib.loads((cfg / "rules.toml").read_text())["groups"]
+
+
 def test_no_change_writes_nothing(cfg, tmp_path):
     write(cfg, PINEAPPLE)
     run("grant", f"{tmp_path}/core", "read", "up/x")
@@ -513,8 +538,10 @@ def test_commit_style_sets_every_repo_of_a_group(cfg):
     assert code == 0, out
     repos = tomllib.loads((cfg / "rules.toml").read_text())["repos"]
     assert repos == {n: {"commit_style": "release-flow"} for n in ("me/core", "me/crown", "up/core")}
-    assert "3 repos of @all" in out
-    assert run("commit-style", "@pineapple", "none")[0] == 0
+    assert "Setting 3 repos of @all" in out
+    code, out = run("commit-style", "@pineapple", "none")
+    assert code == 0, out
+    assert "Clearing the style of 2 repos of @pineapple" in out and "Setting" not in out
     assert tomllib.loads((cfg / "rules.toml").read_text())["repos"] == {"up/core": {"commit_style": "release-flow"}}
 
 

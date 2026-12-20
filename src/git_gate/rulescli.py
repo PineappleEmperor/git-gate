@@ -55,7 +55,8 @@ usage: gitgaterules <command>
   style remove <name>                      remove a style no repo names
   add-session <folder> [--repo <repo>]     make a project folder a session, with its own repo
   remove-session <folder>                  remove a session
-  group <name> add|remove <repo|@group>    change a group, making it if it is new
+  group <name> add|remove <repo|@group>    change a group, making it if new and deleting it once empty
+  group <name> remove                      delete an empty group
   migrate [--write [--yes-pairings <folder>=<repo> ...]]
                                            turn a v1 file into sessions; --write asks, then writes
 
@@ -580,10 +581,10 @@ def cmd_commit_style(args: list[str], say) -> int:
                 options["commit_style"] = style
         if not target.startswith("@"):
             return ""
-        return (
-            f"Setting {len(names)} repos of {shown(target)}: {', '.join(shown(n) for n in names)}. "
-            "A repo added to the group later needs this command again."
-        )
+        listed = f"{len(names)} repos of {shown(target)}: {', '.join(shown(n) for n in names)}."
+        if style == "none":
+            return f"Clearing the style of {listed}"
+        return f"Setting {listed} A repo added to the group later needs this command again."
 
     return _edit(say, change)[0]
 
@@ -867,25 +868,63 @@ def cmd_remove_session(args: list[str], say) -> int:
     return _edit(say, change)[0]
 
 
+def _naming_group(data: dict, name: str) -> list[str]:
+    """The sessions (by folder) and groups whose entries name @name."""
+    found = []
+    sessions = data.get("sessions", {})
+    for folder, entry in sessions.items() if isinstance(sessions, dict) else ():
+        if isinstance(entry, dict) and any(
+            e == f"@{name}" for key in ("repo", *GRANTS) for e in _as_list(entry.get(key))
+        ):
+            found.append(folder)
+    groups = data.get("groups", {})
+    for other, entries in groups.items() if isinstance(groups, dict) else ():
+        if other != name and f"@{name}" in _as_list(entries):
+            found.append(f"@{other}")
+    return found
+
+
+def _as_list(value: object) -> list:
+    return value if isinstance(value, list) else [value]
+
+
 def cmd_group(args: list[str], say) -> int:
-    if len(args) != 3 or args[1] not in ("add", "remove"):
+    if not (len(args) == 3 and args[1] in ("add", "remove")) and not (len(args) == 2 and args[1] == "remove"):
         return _usage(say)
-    name, action, target = args
+    name, action, target = args[0], args[1], args[2] if len(args) == 3 else None
 
     def change(data: dict) -> str:
         groups = data.setdefault("groups", {})
         if not isinstance(groups, dict):
             raise EditError("groups is not a table; fix it by hand, then run gitgaterules check.")
-        _target(target)
+        if target is None:  # remove the group itself, once it holds nothing
+            if name not in groups:
+                raise EditError(f"[groups] has no {shown(name)}.")
+            if groups[name]:
+                raise EditError(f"[groups] {shown(name)} still holds repos; remove them first.")
+        else:
+            _target(target)
         if action == "add":
             entries = groups.setdefault(name, [])
             if not isinstance(entries, list):
                 raise EditError(f"[groups] {shown(name)} is not a list; fix it by hand.")
             if not any(isinstance(e, str) and _same_entry(e, target) for e in entries):
                 entries.append(target)
-        elif not _drop(groups.get(name), target):
+            return ""
+        if target is not None and not _drop(groups.get(name), target):
             raise EditError(f"{shown(target)} is not in [groups] {shown(name)}.")
-        return ""
+        if groups.get(name):
+            return ""
+        naming = _naming_group(data, name)
+        if naming:
+            return (
+                f"[groups] {shown(name)} is empty; it stays, because these still name @{shown(name)}: "
+                f"{', '.join(shown(n) for n in naming)}."
+            )
+        del groups[name]
+        if not groups:
+            del data["groups"]
+        return f"[groups] {shown(name)} is empty, so it is gone."
 
     return _edit(say, change)[0]
 

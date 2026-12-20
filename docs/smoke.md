@@ -489,8 +489,14 @@ that no session reaches `smoke-group-absent` is expected.
 10. User: `gitgaterules commit-style @smoke none`, `gitgaterules style remove smoke`, then remove
     both repos from the group with `gitgaterules group smoke remove ...`.
 
-Expect: each writes the file. `gitgaterules style list` shows the two built-in styles alone, and
+Expect: each writes the file. `commit-style @smoke none` prints `Clearing the style of 2 repos of
+@smoke: ...`. Removing the group's last repo prints `[groups] smoke is empty, so it is gone.` and the
+diff drops the `smoke` line. `gitgaterules style list` shows the two built-in styles alone, and
 `check` prints no warning about styles. Delete the branch of step 7 locally; it never reached GitHub.
+
+11. Warnings keep your spelling. Earlier in step 9 the warning about `smoke-group-absent` must read
+    `[repos."PineappleEmperor/smoke-group-absent"] sets options for a repo no session reaches.`, with a
+    `line N:` prefix, not the name in lowercase.
 
 ## 15. SHA-256 repository
 
