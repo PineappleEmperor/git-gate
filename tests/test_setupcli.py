@@ -712,7 +712,10 @@ def test_a_policy_only_setup_never_creates_the_repository(setups, dirs):
     gh = FakeGitHub(repo=None)
     code, out = run(["1"], gh)
     assert code == 1
-    assert "  repository: absent (or not visible to the setup app); this setup sets only an Actions policy" in out
+    line = "  repository: absent (or not visible to the setup app); this setup sets only an Actions policy"
+    assert out.count(line) == 1  # the plan just said it: no "Not done yet:" repeating it
+    assert "Not done yet:" not in out
+    assert "Setup 1 stays open: nothing above can be applied now. Fix what it names, then run gitgatesetup 1" in out
     assert gh.writes() == []
     assert "Apply?" not in out
     assert not [c for c in gh.calls if c[0] in NOT_POLICY | {"policies"}]
@@ -726,7 +729,8 @@ def test_a_refused_policy_read_on_a_policy_only_setup_stays_open(setups, dirs):
     gh.fail["policies"] = GitHubError("GitHub GET returned 403: Resource not accessible by integration", 403, {})
     code, out = run(["1"], gh)
     assert code == 1
-    assert "  Actions policy: unreadable by the setup app (403); the app may lack a permission" in out
+    assert out.count("  Actions policy: unreadable by the setup app (403); the app may lack a permission") == 1
+    assert "Not done yet:" not in out
     assert gh.writes() == []
     setups.get(1)
     assert audit_lines(dirs)[-1]["outcome"] == "open"
@@ -974,7 +978,7 @@ def test_existing_repo_with_the_other_algorithm_stays_open_and_main_is_not_pushe
     assert "  hash algorithm: sha1, not sha256; GitHub cannot change it after creation" in out
     assert "  main: not pushed: its commits are sha256, the repository's are not" in out
     assert kept.pushes == [] and kept.screens == []
-    assert "Not done yet:" in out
+    assert "Setup 1 stays open: nothing above can be applied now." in out
     assert setups.open() != []
 
 

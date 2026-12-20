@@ -368,7 +368,9 @@ Expect: the first run shows `removes: event "workflow_dispatch"` and closes. The
    exist (add it to the session first). User: run its id.
 
 Expect: `  repository: absent (or not visible to the setup app); this setup sets only an Actions
-policy and does not create a repository`, no `Apply?`, exit status 1, and no repository created.
+policy and does not create a repository`, once, no `Apply?`, no `Not done yet:`, then `Setup <id> stays
+open: nothing above can be applied now. Fix what it names, then run gitgatesetup <id> again.` Exit
+status 1 (`echo $?`, or `echo $status` in fish), and no repository created.
 
 ## 13. Merging (`pr_merge`)
 
@@ -451,11 +453,11 @@ Expect: the PR is created, or edited. The reply ends with one line holding two w
 `Warning: title: "and" may join two changes; has a comma: one change per subject?`. Nothing is
 refused.
 
-5. User: run `gitgaterules commit-style <scratch> release-flow-and`. Agent: repeat step 4 with
-   `edit`.
+5. User: run `gitgaterules commit-style <scratch> release-flow-and`. Agent: `edit` the PR with the
+   title `fix: correct the thing and tidy it` (a new title, so an unchanged one shows the refusal).
 
 Expect: a refusal naming the title and the style, with `joins two changes with "and"; split it`, and
-the PR's title on GitHub is unchanged.
+the PR's title on GitHub is still step 4's `fix: correct the thing, and tidy`.
 
 6. User: run `gitgaterules commit-style <scratch> none`. Agent: repeat step 4.
 

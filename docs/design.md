@@ -193,7 +193,9 @@ Creating a repo and its settings needs administration rights the gate's token do
   `closed`, `open`, `declined`, `interrupted` (stopped after applying had started: the run prints
   `Re-run: gitgatesetup <id>` and the setup stays open) and `refused`. A refusal while reading the
   changes back is `open`: the run prints `Reading the changes back failed: <reason>` and
-  `Setup <id> stays open. Re-run: gitgatesetup <id>`.
+  `Setup <id> stays open. Re-run: gitgatesetup <id>`. A plan with nothing to apply and something
+  left is not repeated under `Not done yet:`; the run ends `Setup <id> stays open: nothing above can
+  be applied now. Fix what it names, then run gitgatesetup <id> again.`
 - Hash algorithm: `repo_setup` records `sha1`, `sha256` or none. With a bundle it is the bundle's,
   read from the length of the commit ID `git bundle list-heads` prints (40 or 64), and a
   `hash_algorithm` that differs is refused; the mirror is switched to that format before the bundle is

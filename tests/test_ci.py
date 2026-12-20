@@ -128,6 +128,11 @@ def test_checks_of_a_commit(env, gh, ref):
     out = call(env, "checks", repo="me/app", ref=ref)
     assert requests(gh) == [("GET", f"repos/me/app/commits/{ref}"), RUNS, STATUS]
     assert SHA in out
+    first = out.splitlines()[1]
+    if ref == SHA:  # the full commit is named once, not "commit X at X"
+        assert first == f"Checks of me/app commit {SHA}:"
+    else:  # a short or uppercase ref is followed by the commit it names
+        assert first == f"Checks of me/app commit {ref} at {SHA}:"
 
 
 def test_checks_of_a_sha256_commit(env, gh):
@@ -139,7 +144,7 @@ def test_checks_of_a_sha256_commit(env, gh):
     gh.replies[status] = gh.replies[STATUS]
     out = call(env, "checks", repo="me/app", ref=full)
     assert requests(gh) == [("GET", f"repos/me/app/commits/{full}"), runs, status]
-    assert f"commit {full}" in out
+    assert out.splitlines()[1] == f"Checks of me/app commit {full}:"
 
 
 def test_a_hex_name_that_is_no_commit_is_tried_as_a_branch(env, gh):

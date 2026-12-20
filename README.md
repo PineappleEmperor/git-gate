@@ -42,6 +42,11 @@ When the gate refuses a push the user should make, the refusal says why and name
 files under handover paths, asks, and pushes with the user's own git config and SSH key, hooks off.
 `gitgatepush` with no id lists open handovers. Handovers expire after 14 days.
 
+A fine-grained token covers only the repositories chosen for it, so a repository made later (by
+`gitgatesetup`, say) is not among them. GitHub then denies the push, and the gate answers
+`Not pushed: GitHub denies the gate's token write access to <repo>.` Add the repository to the token
+and push again.
+
 ## Tools
 
 Every tool takes `repo` as owner/name, needs the session's access to it (read for reads, write for
@@ -450,8 +455,11 @@ gitgatesetup <id>      # an id from the repo_setup reply; with no id, lists open
    refresh token's revocation (<status>).`) or does not confirm, it prints a warning with the page to
    revoke them by hand; the access token expires after 8 hours anyway.
 
-The setup closes only when everything verified; otherwise it stays open and says what is left.
-Exit status is 0 when closed, 1 when still open, interrupted or refused, 2 for usage.
+The setup closes only when everything verified; otherwise it stays open and says what is left. When
+nothing in the plan can be applied (a missing repository for a policy-only setup, say), the plan is
+what is left: the run does not repeat it and ends `Setup <id> stays open: nothing above can be
+applied now. Fix what it names, then run gitgatesetup <id> again.` Exit status is 0 when closed, 1
+when still open, interrupted or refused, 2 for usage.
 
 Once applying has started, Ctrl-C, a closed terminal or SIGTERM ends the run with `Interrupted.` and
 `Re-run: gitgatesetup <id>`; the setup stays open, and re-running picks up what is left. Under
