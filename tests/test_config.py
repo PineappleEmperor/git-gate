@@ -12,6 +12,7 @@ from git_gate.config import (
     check_rules,
     load_rules,
 )
+from git_gate.style import BUILT_IN, BUILT_IN_TABLES
 
 
 def write_rules(tmp_path, repos_toml):
@@ -181,7 +182,7 @@ def test_check_enabled_defaults_to_config_dir(tmp_path, monkeypatch):
 
 
 STYLES = """
-[commit_styles.release-flow]
+[commit_styles.house]
 commit_types = ["feat", "fix"]
 """
 
@@ -197,9 +198,52 @@ def v2(tmp_path, monkeypatch, body: str, *, header: str = ""):
 
 
 def test_a_repo_gets_its_named_style(tmp_path, monkeypatch):
-    cfg = v2(tmp_path, monkeypatch, STYLES + '[repos."me/app"]\ncommit_style = "release-flow"\n')
+    cfg = v2(tmp_path, monkeypatch, STYLES + '[repos."me/app"]\ncommit_style = "house"\n')
     rules = load_rules(cfg).scoped(str(tmp_path / "app"))
-    assert rules.repo("me/app").style.name == "release-flow"
+    assert rules.repo("me/app").style.name == "house"
+
+
+@pytest.mark.parametrize("name", ["release-flow", "release-flow-lenient"])
+def test_a_repo_can_name_a_built_in_style_with_no_table(tmp_path, monkeypatch, name):
+    cfg = v2(tmp_path, monkeypatch, f'[repos."me/app"]\ncommit_style = "{name}"\n')
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert checked.problems == [] and checked.warnings == []
+    rules = load_rules(cfg).scoped(str(tmp_path / "app"))
+    assert rules.repo("me/app").style == BUILT_IN[name]
+
+
+def test_a_table_named_like_a_built_in_replaces_it_with_a_warning(tmp_path, monkeypatch):
+    body = '[commit_styles.release-flow]\ncommit_types = ["feat"]\n[repos."me/app"]\ncommit_style = "release-flow"\n'
+    cfg = v2(tmp_path, monkeypatch, body)
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert checked.problems == []
+    assert [(w.text, w.where) for w in checked.warnings] == [
+        (
+            "[commit_styles.release-flow] replaces the built-in style of that name for every repo naming it; "
+            "rename it to keep both.",
+            ("commit_styles", "release-flow"),
+        )
+    ]
+    assert load_rules(cfg).scoped(str(tmp_path / "app")).repo("me/app").style.commit_types == ("feat",)
+
+
+def test_a_table_equal_to_its_built_in_is_a_warning_that_it_can_go(tmp_path, monkeypatch):
+    table = rulescli_table("release-flow-lenient")
+    body = f'{table}[repos."me/app"]\ncommit_style = "release-flow-lenient"\n'
+    cfg = v2(tmp_path, monkeypatch, body)
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert [w.text for w in checked.warnings] == [
+        "[commit_styles.release-flow-lenient] is the same as the built-in style of that name; delete it, "
+        "and repos naming it keep the same style."
+    ]
+
+
+def rulescli_table(name: str) -> str:
+    """The built-in style `name` written out as a [commit_styles] table."""
+    lines = [f"[commit_styles.{name}]"]
+    for key, value in BUILT_IN_TABLES[name].items():
+        lines.append(f"{key} = {json.dumps(value)}")
+    return "\n".join(lines) + "\n"
 
 
 def test_a_repo_without_a_style_has_none(tmp_path, monkeypatch):
@@ -212,7 +256,11 @@ def test_unknown_style_is_a_problem(tmp_path, monkeypatch):
     cfg = v2(tmp_path, monkeypatch, STYLES + '[repos."me/app"]\ncommit_style = "nope"\n')
     checked = check_rules((cfg / "rules.toml").read_text(), cfg)
     assert [(p.text, p.where) for p in checked.problems] == [
-        ("[repos.\"me/app\"] names commit style 'nope', which is not in [commit_styles].", ("repos", "me/app"))
+        (
+            "[repos.\"me/app\"] names commit style 'nope', which is neither built in (release-flow, "
+            "release-flow-lenient) nor in [commit_styles].",
+            ("repos", "me/app"),
+        )
     ]
 
 
@@ -236,7 +284,7 @@ def test_an_unused_style_is_a_warning(tmp_path, monkeypatch):
     checked = check_rules((cfg / "rules.toml").read_text(), cfg)
     assert checked.problems == []
     assert [(w.text, w.where) for w in checked.warnings] == [
-        ("[commit_styles.release-flow] is named by no repo in [repos].", ("commit_styles", "release-flow"))
+        ("[commit_styles.house] is named by no repo in [repos].", ("commit_styles", "house"))
     ]
 
 

@@ -25,6 +25,19 @@ STYLE_KEYS = (
     "empty_body",
     "max_body_length",
 )
+# What each key holds, for gitgaterules to read a value from the command line.
+STYLE_KINDS = {
+    "commit_types": "list",
+    "title_types": "list",
+    "max_length": "number",
+    "lowercase": "flag",
+    "refuse_and": "flag",
+    "refuse_words": "list",
+    "breaking": "choice",
+    "body": "choice",
+    "empty_body": "flag",
+    "max_body_length": "number",
+}
 BREAKING = ("either", "bang")
 BODY = ("any", "trailers")
 MAX_TYPES = 50
@@ -143,6 +156,29 @@ def parse_style(name: str, entry: object) -> CommitStyle:
     except Refused as err:
         raise Refused(f"{where} {err}") from None
     return CommitStyle(name=name, commit_types=commit_types, title_types=title_types, **values)  # type: ignore[arg-type]
+
+
+# The conventional commit types: what a new style starts from.
+CONVENTIONAL_TYPES = ("build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test")
+_RELEASE_FLOW = {
+    "commit_types": list(CONVENTIONAL_TYPES),
+    "title_types": [t for t in CONVENTIONAL_TYPES if t != "revert"],
+    "max_length": 72,
+    "lowercase": True,
+    "refuse_and": True,
+    "refuse_words": [
+        "actually", "finally", "just", "magic", "nice", "nobody", "properly", "really", "simply", "somehow", "stuff",
+    ],
+    "breaking": "bang",
+    "body": "trailers",
+}  # fmt: skip
+# Styles every rules file has without a [commit_styles] table, as such tables. release-flow gives the
+# answer of release-flow's commit-msg hook; release-flow-lenient warns about "and" instead of refusing it.
+BUILT_IN_TABLES: dict[str, dict[str, object]] = {
+    "release-flow": _RELEASE_FLOW,
+    "release-flow-lenient": {**_RELEASE_FLOW, "refuse_and": False},
+}
+BUILT_IN: dict[str, CommitStyle] = {name: parse_style(name, table) for name, table in BUILT_IN_TABLES.items()}
 
 
 def split(text: str) -> tuple[str, str]:

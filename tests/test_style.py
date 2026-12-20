@@ -10,6 +10,8 @@ import pytest
 
 from git_gate import Refused
 from git_gate.style import (
+    BUILT_IN,
+    BUILT_IN_TABLES,
     EXEMPT,
     STYLE_KEYS,
     CommitStyle,
@@ -58,6 +60,23 @@ def test_parse_style_accepts_the_release_flow_preset():
     )
     keys = tuple(RELEASE_FLOW) + ("empty_body", "max_body_length")
     assert keys == STYLE_KEYS
+
+
+def test_the_built_in_release_flow_is_the_hooks_preset():
+    assert BUILT_IN["release-flow"] == STYLE
+
+
+def test_the_lenient_built_in_only_warns_about_and():
+    lenient = BUILT_IN["release-flow-lenient"]
+    assert lenient == replace(STYLE, name="release-flow-lenient", refuse_and=False)
+    assert problems_of("fix: this and that", style=lenient) == []
+    assert problems_of("fix: this and that") != []
+
+
+def test_built_in_tables_parse_to_the_built_in_styles():
+    assert BUILT_IN_TABLES.keys() == BUILT_IN.keys()
+    for name, table in BUILT_IN_TABLES.items():
+        assert parse_style(name, table) == BUILT_IN[name]
 
 
 def test_parse_style_defaults():
