@@ -261,6 +261,10 @@ def test_grant_accepts_a_relative_folder(cfg, tmp_path, monkeypatch):
         (("revoke", "{tmp}/core", "me/never"), ["me/never", "not granted"]),
         (("add-session", "{tmp}/core"), ["already"]),
         (("remove-session", "{tmp}/nowhere"), ["No session"]),
+        (("swap-repo", "{tmp}/nowhere", "me/x"), ["No session", "add-session"]),
+        (("swap-repo", "{tmp}/core", "@pineapple"), ["@pineapple", "owner/name"]),
+        (("swap-repo", "{tmp}/core", "not-a-repo"), ["not-a-repo", "owner/name"]),
+        (("swap-repo", "{tmp}/core"), ["usage"]),
         (("group", "reads", "remove", "me/never"), ["me/never", "not in"]),
         (("group", "reads", "add", "@pineapple"), []),
         (("group", "pineapple", "add", "@pineapple"), ["includes itself", "Not written"]),
@@ -289,6 +293,59 @@ def test_revoke(cfg, tmp_path):
     assert load_rules(cfg).scoped(f"{tmp_path}/core").access("me/core") == "read"
     assert run("revoke", f"{tmp_path}/core", "@reads")[0] == 0
     assert "up/core" not in load_rules(cfg).scoped(f"{tmp_path}/core").repos
+
+
+def test_swap_repo_changes_the_own_repo_and_keeps_the_grants(cfg, tmp_path):
+    write(cfg, PINEAPPLE)
+    code, out = run("swap-repo", f"{tmp_path}/skills", "me/skills2")
+    assert code == 0, out
+    assert '-repo = "me/skills"' in out and '+repo = "me/skills2"' in out
+    rules = load_rules(cfg).scoped(f"{tmp_path}/skills")
+    assert rules.access("me/skills2") == "write"
+    assert rules.access("me/flow") == "write" and rules.access("up/core") == "read"
+    with pytest.raises(Refused):
+        rules.access("me/skills")
+
+
+def test_swap_repo_says_when_the_old_repo_is_still_reached(cfg, tmp_path):
+    write(cfg, PINEAPPLE)
+    code, out = run("swap-repo", f"{tmp_path}/core", "me/other")
+    assert code == 0, out
+    assert "Note: me/core is still reached through read @pineapple (read)." in out
+    assert load_rules(cfg).scoped(f"{tmp_path}/core").access("me/core") == "read"
+
+
+def test_swap_repo_takes_the_new_repo_out_of_the_grants(cfg, tmp_path):
+    write(cfg, '[sessions."{tmp}/core"]\nrepo = "me/wrong"\nread = ["Me/Right", "up/x"]\n')
+    code, out = run("swap-repo", f"{tmp_path}/core", "me/right")
+    assert code == 0, out
+    assert "me/right moved from read to own repo." in out
+    entry = tomllib.loads((cfg / "rules.toml").read_text())["sessions"][f"{tmp_path}/core"]
+    assert entry == {"repo": "me/right", "read": ["up/x"]}
+
+
+def test_swap_repo_drops_the_old_repos_merge_entry_only(cfg, tmp_path):
+    write(cfg, '[sessions."{tmp}/core"]\nrepo = "me/old"\nwrite = ["me/new"]\nmerge = ["me/new", "me/old"]\n')
+    code, out = run("swap-repo", f"{tmp_path}/core", "me/new")
+    assert code == 0, out
+    entry = tomllib.loads((cfg / "rules.toml").read_text())["sessions"][f"{tmp_path}/core"]
+    assert entry == {"repo": "me/new", "merge": ["me/new"]}
+    assert "warning" not in out
+
+
+def test_swap_repo_gives_a_session_without_one_its_own_repo(cfg, tmp_path):
+    write(cfg, '[sessions."{tmp}/core"]\nread = ["up/x"]\n')
+    code, out = run("swap-repo", f"{tmp_path}/core", "me/core")
+    assert code == 0, out
+    assert load_rules(cfg).scoped(f"{tmp_path}/core").access("me/core") == "write"
+    assert "still reached" not in out
+
+
+def test_swap_repo_to_the_same_repo_changes_nothing(cfg, tmp_path):
+    write(cfg, PINEAPPLE)
+    run("grant", f"{tmp_path}/core", "read", "up/x")  # the file is now in canonical form
+    code, out = run("swap-repo", f"{tmp_path}/core", "me/core")
+    assert code == 0 and "No change" in out
 
 
 def test_add_and_remove_a_session(cfg, tmp_path):
