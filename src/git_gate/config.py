@@ -398,14 +398,17 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
     groups = parse_groups(_table(data, "groups", problems), problems)
     own, bad_styles = _parse_styles(_table(data, "commit_styles", problems), problems)
     styles = {**BUILT_IN, **own}  # a table replaces a built-in style of its name
-    options = _parse_repo_options(_table(data, "repos", problems), problems)
+    repos_table = _table(data, "repos", problems)
+    options = _parse_repo_options(repos_table, problems)
+    # Options are keyed in lowercase; messages name a repo as the file spells it, so the line is found.
+    spelled = {str(n).lower(): str(n) for n in repos_table}
     for name, opts in options.items():
         if opts.commit_style and opts.commit_style not in styles and opts.commit_style not in bad_styles:
             problems.append(
                 Problem(
-                    f"{label('repos', name)} names commit style {opts.commit_style!r}, which is neither built in "
-                    f"({', '.join(BUILT_IN)}) nor in [commit_styles].",
-                    ("repos", name),
+                    f"{label('repos', spelled[name])} names commit style {opts.commit_style!r}, which is neither "
+                    f"built in ({', '.join(BUILT_IN)}) nor in [commit_styles].",
+                    ("repos", spelled[name]),
                 )
             )
     for name, style in own.items():
@@ -444,16 +447,16 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
         if opts.no_ci:
             warnings.append(
                 Problem(
-                    f"{NO_CI}: {label('repos', name)} has no_ci, so a pull request there can merge without checks.",
-                    ("repos", name),
+                    f"{NO_CI}: {label('repos', spelled[name])} has no_ci, so a pull request there can merge "
+                    "without checks.",
+                    ("repos", spelled[name]),
                 )
             )
     reached = {name for s in sessions for name in s.access}
     for name in options:
         if name not in reached and not problems:  # a session with problems reaches nothing yet
-            warnings.append(
-                Problem(f"{label('repos', name)} sets options for a repo no session reaches.", ("repos", name))
-            )
+            where = ("repos", spelled[name])
+            warnings.append(Problem(f"{label(*where)} sets options for a repo no session reaches.", where))
     used = {opts.commit_style for opts in options.values()}
     for name in own:
         if name not in used and not problems:

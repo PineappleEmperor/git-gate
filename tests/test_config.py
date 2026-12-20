@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from git_gate import Refused, mirror
+from git_gate import Refused, mirror, rulescli
 from git_gate.config import (
     DEFAULT_HANDOVER_PATHS,
     RepoRules,
@@ -262,6 +262,36 @@ def test_unknown_style_is_a_problem(tmp_path, monkeypatch):
             ("repos", "me/app"),
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("body", "text"),
+    [
+        (
+            '[repos."Me/Other"]\npush_deploys = true\n',
+            '[repos."Me/Other"] sets options for a repo no session reaches.',
+        ),
+        (
+            '[repos."Me/App"]\nno_ci = true\n',
+            'no CI on this repo: [repos."Me/App"] has no_ci, so a pull request there can merge without checks.',
+        ),
+    ],
+)
+def test_repo_option_warnings_keep_the_files_spelling(tmp_path, monkeypatch, body, text):
+    cfg = v2(tmp_path, monkeypatch, body)
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert checked.problems == []
+    found = [w for w in checked.warnings if w.where and w.where[0] == "repos"]
+    assert [w.text for w in found] == [text]
+    assert found[0].where == ("repos", text.split('"')[1])  # the key as written, so a line number is found
+    assert rulescli.line_of((cfg / "rules.toml").read_text(), found[0].where) is not None
+
+
+def test_an_unknown_style_problem_keeps_the_files_spelling(tmp_path, monkeypatch):
+    cfg = v2(tmp_path, monkeypatch, '[repos."Me/App"]\ncommit_style = "nope"\n')
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert [p.where for p in checked.problems] == [("repos", "Me/App")]
+    assert checked.problems[0].text.startswith('[repos."Me/App"] names commit style')
 
 
 @pytest.mark.parametrize("value", ['""', "5"])
