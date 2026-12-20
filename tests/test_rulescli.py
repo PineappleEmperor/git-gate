@@ -13,6 +13,7 @@ import pytest
 from conftest import git
 from git_gate import Refused, rulescli
 from git_gate.config import load_rules
+from git_gate.style import BUILT_IN, BUILT_IN_TABLES, CONVENTIONAL_TYPES
 
 BIN = Path(__file__).resolve().parents[1] / "bin/gitgaterules"
 
@@ -498,6 +499,44 @@ def test_commit_style_sets_and_clears(cfg, tmp_path):
     assert "repos" not in tomllib.loads((cfg / "rules.toml").read_text())
 
 
+def test_commit_style_takes_a_built_in_style_with_no_table(cfg, tmp_path):
+    write(cfg, PINEAPPLE)
+    code, out = run("commit-style", "me/core", "release-flow")
+    assert code == 0, out
+    assert "commit_styles" not in tomllib.loads((cfg / "rules.toml").read_text())
+    assert load_rules(cfg).scoped(f"{tmp_path}/core").repo("me/core").style == BUILT_IN["release-flow"]
+
+
+def test_commit_style_sets_every_repo_of_a_group(cfg):
+    write(cfg, PINEAPPLE.replace('reads = ["up/core"]', 'reads = ["up/core"]\nall = ["@pineapple", "@reads"]'))
+    code, out = run("commit-style", "@all", "release-flow")
+    assert code == 0, out
+    repos = tomllib.loads((cfg / "rules.toml").read_text())["repos"]
+    assert repos == {n: {"commit_style": "release-flow"} for n in ("me/core", "me/crown", "up/core")}
+    assert "3 repos of @all" in out
+    assert run("commit-style", "@pineapple", "none")[0] == 0
+    assert tomllib.loads((cfg / "rules.toml").read_text())["repos"] == {"up/core": {"commit_style": "release-flow"}}
+
+
+def test_commit_style_on_a_group_keeps_a_repos_spelling_and_other_options(cfg):
+    write(cfg, PINEAPPLE + '[repos."Me/Core"]\nno_ci = true\n')
+    assert run("commit-style", "@pineapple", "release-flow")[0] == 0
+    repos = tomllib.loads((cfg / "rules.toml").read_text())["repos"]
+    assert repos == {
+        "Me/Core": {"no_ci": True, "commit_style": "release-flow"},
+        "me/crown": {"commit_style": "release-flow"},
+    }
+
+
+@pytest.mark.parametrize("group", ["@nope", "@"])
+def test_commit_style_refuses_an_unknown_group(cfg, group):
+    path = write(cfg, PINEAPPLE)
+    before = path.read_text()
+    code, out = run("commit-style", group, "release-flow")
+    assert code == 1 and "no group" in out
+    assert path.read_text() == before
+
+
 def test_commit_style_none_keeps_the_repos_other_options(cfg):
     write(cfg, STYLED + '[repos."me/skills"]\nno_ci = true\ncommit_style = "loose"\n')
     assert run("commit-style", "me/skills", "none")[0] == 0
@@ -514,6 +553,157 @@ def test_commit_style_refuses_an_unknown_style(cfg):
 
 @pytest.mark.parametrize("argv", [("commit-style",), ("commit-style", "me/core"), ("commit-style", "a", "b", "c")])
 def test_commit_style_usage(cfg, argv):
+    write(cfg, PINEAPPLE)
+    assert run(*argv)[0] == 2
+
+
+# --- style ---------------------------------------------------------------------------------------
+
+
+def styles_of(cfg) -> dict:
+    return tomllib.loads((cfg / "rules.toml").read_text()).get("commit_styles", {})
+
+
+def test_style_list_names_built_in_and_file_styles_and_their_repos(cfg):
+    write(cfg, STYLED)
+    code, out = run("style", "list")
+    assert code == 0, out
+    rows = [line.split() for line in out.splitlines()]
+    assert ["release-flow", "[commit_styles],", "replaces", "the", "built-in", "me/core"] in rows
+    assert ["release-flow-lenient", "built", "in", "-"] in rows
+    assert ["loose", "[commit_styles]", "me/crown"] in rows
+
+
+def test_style_show_prints_a_built_in_style(cfg):
+    write(cfg, PINEAPPLE)
+    code, out = run("style", "show", "release-flow")
+    assert code == 0, out
+    assert out.splitlines()[0] == "release-flow (built in)"
+    assert "max_length = 72" in out and "refuse_and = true" in out
+    assert "At their defaults: empty_body, max_body_length." in out
+
+
+def test_style_show_refuses_an_unknown_style(cfg):
+    write(cfg, PINEAPPLE)
+    code, out = run("style", "show", "nope")
+    assert code == 1 and "No style nope" in out
+
+
+def test_style_add_copies_a_built_in_style(cfg):
+    write(cfg, PINEAPPLE)
+    code, out = run("style", "add", "house", "--from", "release-flow-lenient")
+    assert code == 0, out
+    assert styles_of(cfg)["house"] == BUILT_IN_TABLES["release-flow-lenient"]
+    assert BUILT_IN_TABLES["release-flow-lenient"]["refuse_and"] is False  # the built-in is not changed
+
+
+def test_style_add_without_from_starts_from_the_conventional_types(cfg):
+    write(cfg, PINEAPPLE)
+    assert run("style", "add", "plain")[0] == 0
+    assert styles_of(cfg) == {"plain": {"commit_types": list(CONVENTIONAL_TYPES)}}
+
+
+def test_style_add_copies_a_file_style(cfg):
+    write(cfg, STYLED)
+    assert run("style", "add", "looser", "--from", "loose")[0] == 0
+    assert styles_of(cfg)["looser"] == {"commit_types": ["wip"]}
+
+
+@pytest.mark.parametrize(
+    ("argv", "says"),
+    [
+        (("style", "add", "loose"), "already"),
+        (("style", "add", "release-flow"), "built in"),
+        (("style", "add", "new", "--from", "nope"), "No style nope"),
+        (("style", "add", "bad name"), "letters, digits"),
+    ],
+)
+def test_style_add_refuses(cfg, argv, says):
+    path = write(cfg, STYLED.replace("[commit_styles.release-flow]", "[commit_styles.other]").replace(
+        'commit_style = "release-flow"', 'commit_style = "other"'))  # fmt: skip
+    before = path.read_text()
+    code, out = run(*argv)
+    assert code == 1 and says in out, out
+    assert path.read_text() == before
+
+
+def test_style_add_of_a_built_in_name_from_itself_makes_a_replacing_copy(cfg):
+    write(cfg, PINEAPPLE)
+    code, out = run("style", "add", "release-flow", "--from", "release-flow")
+    assert code == 0, out
+    assert "is the same as the built-in style" in out
+
+
+def test_style_set_changes_each_kind_of_setting(cfg):
+    write(cfg, PINEAPPLE)
+    assert run("style", "add", "house")[0] == 0
+    for argv in (
+        ("max_length", "60"),
+        ("lowercase", "true"),
+        ("title_types", "feat", "fix"),
+        ("refuse_words", "just,really"),
+        ("body", "trailers"),
+    ):
+        code, out = run("style", "set", "house", *argv)
+        assert code == 0, out
+    house = styles_of(cfg)["house"]
+    assert house["max_length"] == 60 and house["lowercase"] is True and house["body"] == "trailers"
+    assert house["title_types"] == ["feat", "fix"] and house["refuse_words"] == ["just", "really"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "says"),
+    [
+        (("house", "max_length", "10"), "max_length must be a whole number from 20 to 256"),
+        (("house", "max_length", "many"), "max_length takes a whole number"),
+        (("house", "lowercase", "yes"), "lowercase takes true or false"),
+        (("house", "body", "any", "trailers"), "body takes one value"),
+        (("house", "nope", "1"), "has no setting nope"),
+        (("release-flow", "max_length", "60"), "built in"),
+        (("gone", "max_length", "60"), "No style gone"),
+    ],
+)
+def test_style_set_refuses(cfg, argv, says):
+    path = write(cfg, PINEAPPLE + '[commit_styles.house]\ncommit_types = ["feat"]\n')
+    before = path.read_text()
+    code, out = run("style", "set", *argv)
+    assert code == 1 and says in out, out
+    assert path.read_text() == before
+
+
+def test_style_unset_drops_a_setting(cfg):
+    write(cfg, PINEAPPLE + '[commit_styles.house]\ncommit_types = ["feat"]\nmax_length = 60\n')
+    assert run("style", "unset", "house", "max_length")[0] == 0
+    assert styles_of(cfg)["house"] == {"commit_types": ["feat"]}
+    code, out = run("style", "unset", "house", "commit_types")
+    assert code == 1 and "needs commit_types" in out
+    code, out = run("style", "unset", "house", "lowercase")
+    assert code == 1 and "does not set lowercase" in out
+
+
+def test_style_remove(cfg):
+    write(cfg, STYLED + '[commit_styles.spare]\ncommit_types = ["feat"]\n')
+    assert run("style", "remove", "spare")[0] == 0
+    assert "spare" not in styles_of(cfg)
+    code, out = run("style", "remove", "loose")
+    assert code == 1 and "me/crown" in out  # still named
+    code, out = run("style", "remove", "release-flow-lenient")
+    assert code == 1 and "built in" in out
+
+
+def test_style_remove_of_a_replacing_copy_puts_the_built_in_back(cfg):
+    write(cfg, STYLED)
+    code, out = run("style", "remove", "release-flow")
+    assert code == 0, out
+    assert "me/core now follows the built-in release-flow" in out
+    assert "release-flow" not in styles_of(cfg)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("style",), ("style", "nope"), ("style", "show"), ("style", "set", "house"), ("style", "add", "a", "--to", "b")],
+)
+def test_style_usage(cfg, argv):
     write(cfg, PINEAPPLE)
     assert run(*argv)[0] == 2
 

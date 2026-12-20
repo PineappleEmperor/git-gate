@@ -421,21 +421,21 @@ Expect: `pr_merge` goes from the chat.
 
 ## 14. Commit style
 
-Run on the scratch repo `<scratch>` of step 12, or any repo the session may write to. It needs a v2
-rules file with two styles built from the README's `release-flow` example. Name it `release-flow-and`
-as written, and add `release-flow` as a copy without the `refuse_and` line. `gitgaterules` rewrites
-the file on its next edit and drops its comments (see [gitgaterules](../README.md#gitgaterules)), so
-keep notes elsewhere.
+Run on the scratch repo `<scratch>` of step 12, or any repo the session may write to, with a v2
+rules file. It uses the built-in styles, so the file needs no `[commit_styles]` table, and nothing in
+it is edited by hand.
 
-1. User: run `gitgaterules commit-style <scratch> release-flow`, then `gitgaterules check`.
+1. User: run `gitgaterules style list`, then `gitgaterules commit-style <scratch> release-flow-lenient`,
+   then `gitgaterules check`.
 
-Expect: the diff shows `commit_style = "release-flow"` under the repo, and `check` prints no
-problem.
+Expect: the list shows `release-flow` and `release-flow-lenient` as `built in`. The diff shows
+`commit_style = "release-flow-lenient"` under the repo, and `check` prints no problem and no warning
+about styles.
 
 2. Agent: on a new branch from `main`, commit a change to `smoke.txt` with the message
    `Fixed the thing.`, bundle it and call `push`.
 
-Expect: `Not pushed: 1 commit(s) break <scratch>'s commit style "release-flow":`, one line with
+Expect: `Not pushed: 1 commit(s) break <scratch>'s commit style "release-flow-lenient":`, one line with
 the commit's 12-character sha and its reasons (`not the shape "<type>[(scope)][!]: <description>"`
 and `ends in a period`), then `None of these commits is on GitHub yet: reword them locally and push
 again.` No handover id, no `gitgatepush` line, and the branch is not on GitHub.
@@ -453,7 +453,7 @@ Expect: the PR is created, or edited. The reply ends with one line holding two w
 `Warning: title: "and" may join two changes; has a comma: one change per subject?`. Nothing is
 refused.
 
-5. User: run `gitgaterules commit-style <scratch> release-flow-and`. Agent: `edit` the PR with the
+5. User: run `gitgaterules commit-style <scratch> release-flow`. Agent: `edit` the PR with the
    title `fix: correct the thing and tidy it` (a new title, so an unchanged one shows the refusal).
 
 Expect: a refusal naming the title and the style, with `joins two changes with "and"; split it`, and
@@ -463,6 +463,34 @@ the PR's title on GitHub is still step 4's `fix: correct the thing, and tidy`.
 
 Expect: the PR is edited with no warnings, as before the feature. Close the PR and prune the branch
 as in step 11.
+
+7. User: make a style of your own and give it to the repo:
+   `gitgaterules style add smoke --from release-flow`, `gitgaterules style set smoke max_length 30`,
+   `gitgaterules style show smoke`, then `gitgaterules commit-style <scratch> smoke`. Agent: on a new
+   branch from `main`, commit `fix: correct the thing once more` (32 characters), bundle and push.
+
+Expect: each command prints its diff. `style show` prints `smoke ([commit_styles])`, the settings
+with `max_length = 30`, and `At their defaults: empty_body, max_body_length.` The push is refused with
+`longer than 30 characters`.
+
+8. User: `gitgaterules style set release-flow max_length 30`, then `gitgaterules style remove smoke`.
+
+Expect: the first is refused with `release-flow is built in and cannot be changed.` and the copy
+command to use instead. The second is refused because `<scratch>` names `smoke`. Neither writes the
+file.
+
+9. User: `gitgaterules group smoke add <scratch>`, `gitgaterules group smoke add
+   PineappleEmperor/smoke-group-absent`, then `gitgaterules commit-style @smoke release-flow`.
+
+Expect: `Setting 2 repos of @smoke: ...` naming both, with the note that a repo added to the group
+later needs the command again, and a diff setting `commit_style = "release-flow"` on both. A warning
+that no session reaches `smoke-group-absent` is expected.
+
+10. User: `gitgaterules commit-style @smoke none`, `gitgaterules style remove smoke`, then remove
+    both repos from the group with `gitgaterules group smoke remove ...`.
+
+Expect: each writes the file. `gitgaterules style list` shows the two built-in styles alone, and
+`check` prints no warning about styles. Delete the branch of step 7 locally; it never reached GitHub.
 
 ## 15. SHA-256 repository
 

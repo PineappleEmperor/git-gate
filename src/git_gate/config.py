@@ -14,7 +14,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from git_gate import Refused
-from git_gate.style import CommitStyle, parse_style
+from git_gate.style import BUILT_IN, CommitStyle, parse_style
 
 # Identifier patterns are always used with fullmatch: match with "$" accepts a trailing newline.
 REPO_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
@@ -395,18 +395,27 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
         problems.append(Problem(text, (key,)))
     settings = _settings(data, problems)
     ai_attribution = _ai_attribution(data, problems)
-    groups = _parse_groups(_table(data, "groups", problems), problems)
-    styles, bad_styles = _parse_styles(_table(data, "commit_styles", problems), problems)
+    groups = parse_groups(_table(data, "groups", problems), problems)
+    own, bad_styles = _parse_styles(_table(data, "commit_styles", problems), problems)
+    styles = {**BUILT_IN, **own}  # a table replaces a built-in style of its name
     options = _parse_repo_options(_table(data, "repos", problems), problems)
     for name, opts in options.items():
         if opts.commit_style and opts.commit_style not in styles and opts.commit_style not in bad_styles:
             problems.append(
                 Problem(
-                    f"{label('repos', name)} names commit style {opts.commit_style!r}, "
-                    "which is not in [commit_styles].",
+                    f"{label('repos', name)} names commit style {opts.commit_style!r}, which is neither built in "
+                    f"({', '.join(BUILT_IN)}) nor in [commit_styles].",
                     ("repos", name),
                 )
             )
+    for name, style in own.items():
+        if name not in BUILT_IN:
+            continue
+        if style == BUILT_IN[name]:  # built-in lists are sorted, as gitgaterules writes them
+            text = "is the same as the built-in style of that name; delete it, and repos naming it keep the same style."
+        else:
+            text = "replaces the built-in style of that name for every repo naming it; rename it to keep both."
+        warnings.append(Problem(f"{label('commit_styles', name)} {text}", ("commit_styles", name)))
     sessions: list[Session] = []
     seen: dict[Path, str] = {}
     for folder, entry in _table(data, "sessions", problems).items():
@@ -446,7 +455,7 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
                 Problem(f"{label('repos', name)} sets options for a repo no session reaches.", ("repos", name))
             )
     used = {opts.commit_style for opts in options.values()}
-    for name in styles:
+    for name in own:
         if name not in used and not problems:
             warnings.append(
                 Problem(f"{label('commit_styles', name)} is named by no repo in [repos].", ("commit_styles", name))
@@ -492,7 +501,7 @@ def _entries(where: tuple[str, ...], value: object, problems: list[Problem]) -> 
     return good
 
 
-def _parse_groups(table: dict, problems: list[Problem]) -> dict[str, tuple[str, ...]]:
+def parse_groups(table: dict, problems: list[Problem]) -> dict[str, tuple[str, ...]]:
     """Each group's repos, nested groups expanded, as first spelled; a cycle is a problem."""
     raw: dict[str, list[str]] = {}
     for name, value in table.items():
