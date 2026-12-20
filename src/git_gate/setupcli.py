@@ -360,13 +360,19 @@ def _apply(setups: Setups, s: SetupRequest, gh: GitHub, kept: KeptPushes, plan: 
                 return "closed"
             say(f"Re-run: gitgatesetup {s.id}")
             return "interrupted"
-    return _verify(setups, s, gh, plan, say, [])
+    return _verify(setups, s, gh, plan, say, [], shown=True)
 
 
-def _verify(setups: Setups, s: SetupRequest, gh: GitHub, plan: Survey, say, closed: list[int]) -> str:
-    """Name what is left, or close the request when nothing is; `closed` gets its id once it is."""
+def _verify(setups: Setups, s: SetupRequest, gh: GitHub, plan: Survey, say, closed: list[int],
+            shown: bool = False) -> str:  # fmt: skip
+    """Name what is left, or close the request when nothing is; `closed` gets its id once it is.
+    With `shown`, nothing was applied and the plan just printed is what is left: it is not repeated."""
     _others(gh, s, plan, say)
     left = [item for item in plan.items if item.line != SET]
+    if left and shown:
+        say(f"Setup {s.id} stays open: nothing above can be applied now. Fix what it names, then run "
+            f"gitgatesetup {s.id} again.")  # fmt: skip
+        return "open"
     if left:
         say("Not done yet:")
         for item in left:

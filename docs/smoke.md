@@ -368,7 +368,9 @@ Expect: the first run shows `removes: event "workflow_dispatch"` and closes. The
    exist (add it to the session first). User: run its id.
 
 Expect: `  repository: absent (or not visible to the setup app); this setup sets only an Actions
-policy and does not create a repository`, no `Apply?`, exit status 1, and no repository created.
+policy and does not create a repository`, once, no `Apply?`, no `Not done yet:`, then `Setup <id> stays
+open: nothing above can be applied now. Fix what it names, then run gitgatesetup <id> again.` Exit
+status 1 (`echo $?`, or `echo $status` in fish), and no repository created.
 
 ## 13. Merging (`pr_merge`)
 
