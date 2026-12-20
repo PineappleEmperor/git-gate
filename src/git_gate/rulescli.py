@@ -55,6 +55,7 @@ usage: gitgaterules <command>
   style remove <name>                      remove a style no repo names
   add-session <folder> [--repo <repo>]     make a project folder a session, with its own repo
   remove-session <folder>                  remove a session
+  swap-repo <folder> <repo>                give a session another own repo, keeping its grants
   group <name> add|remove <repo|@group>    change a group, making it if new and deleting it once empty
   group <name> remove                      delete an empty group
   migrate [--write [--yes-pairings <folder>=<repo> ...]]
@@ -856,6 +857,35 @@ def cmd_add_session(args: list[str], say) -> int:
     return _edit(say, change)[0]
 
 
+def cmd_swap_repo(args: list[str], say) -> int:
+    if len(args) != 2:
+        return _usage(say)
+    folder, repo = args
+    found: list[tuple[str, str | None]] = []
+
+    def change(data: dict) -> str:
+        key, entry = _session(data, folder)
+        if not valid_repo(repo):
+            raise EditError(f"{repo!r} is not an owner/name repo; a session's own repo is one repo, never a group.")
+        old = entry.get("repo")
+        old = old if isinstance(old, str) and not _same_entry(old, repo) else None
+        found.append((key, old))
+        if old is not None:
+            _drop(entry.get("merge"), old)
+        moved = [level for level in ("read", "write") if _drop(entry.get(level), repo)]
+        entry["repo"] = repo
+        return "\n".join(f"{shown(key)}: {repo} moved from {level} to own repo." for level in moved)
+
+    code, checked = _edit(say, change)
+    if checked and found[0][1] is not None:
+        key, old = found[0]
+        session = next(s for s in checked.rules.sessions if _same_folder(str(s.folder), key))
+        if old.lower() in session.access:
+            via = ", ".join(session.via[old.lower()])
+            say(f"Note: {shown(old)} is still reached through {shown(via)} ({session.access[old.lower()]}).")
+    return code
+
+
 def cmd_remove_session(args: list[str], say) -> int:
     if len(args) != 1:
         return _usage(say)
@@ -1201,6 +1231,7 @@ COMMANDS = {
     "revoke": cmd_revoke,
     "add-session": cmd_add_session,
     "remove-session": cmd_remove_session,
+    "swap-repo": cmd_swap_repo,
     "group": cmd_group,
     "no-ci": cmd_no_ci,
     "commit-style": cmd_commit_style,
