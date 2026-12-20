@@ -289,11 +289,16 @@ gitgaterules commit-style <repo|@group> <style|none>
 gitgaterules style list|show|add|set|unset|remove ...  # see Commit styles
 gitgaterules add-session <folder> [--repo <owner/name>]
 gitgaterules remove-session <folder>
+gitgaterules swap-repo <folder> <owner/name>        # another own repo; the grants stay
 gitgaterules group <name> add|remove <repo|@group>  # removing the last entry deletes the group,
                                                     # unless a session or group still names it
 gitgaterules group <name> remove                    # delete an empty group
 gitgaterules migrate [--write]
 ```
+
+`swap-repo` replaces the session's own repo, or sets one if the session has none, and drops the old
+repo's merge entry. A new repo listed in the session's `read` or `write` grants comes out of that
+list. If a grant still reaches the old repo, it prints a note saying so.
 
 `check` also warns about a session with its own repo whose folder is not a git checkout. A session
 without its own repo, one that reaches repos by grants alone, may be any folder. It does not ask GitHub
