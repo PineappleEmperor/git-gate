@@ -42,6 +42,11 @@ When the gate refuses a push the user should make, the refusal says why and name
 files under handover paths, asks, and pushes with the user's own git config and SSH key, hooks off.
 `gitgatepush` with no id lists open handovers. Handovers expire after 14 days.
 
+A fine-grained token covers only the repositories chosen for it, so a repository made later (by
+`gitgatesetup`, say) is not among them. GitHub then denies the push, and the gate answers
+`Not pushed: GitHub denies the gate's token write access to <repo>.` Add the repository to the token
+and push again.
+
 ## Tools
 
 Every tool takes `repo` as owner/name, needs the session's access to it (read for reads, write for

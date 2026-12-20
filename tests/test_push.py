@@ -262,6 +262,25 @@ def test_other_github_rejections_stay_plain_refusals(env, checkout):
     assert Handovers(env.state).open() == []
 
 
+@pytest.mark.parametrize(
+    "said",
+    ["Permission to owner/repo.git denied to someone.", "The requested URL returned error: 403"],
+)
+def test_github_denying_the_token_names_the_cause(env, checkout, said):
+    """A fine-grained token limited to selected repositories cannot push to one made later."""
+    git("switch", "-q", "-c", "topic", cwd=checkout)
+    commit(checkout, "topic.txt")
+    reject_pushes(env, said)
+    with pytest.raises(Refused) as e:
+        push(env, checkout, "topic")
+    msg = str(e.value)
+    assert msg.startswith("Not pushed: GitHub denies the gate's token write access to me/app.")
+    assert "add the repository to the token" in msg
+    assert said in msg  # git's own words stay, after the explanation
+    assert "gitgatepush" not in msg
+    assert Handovers(env.state).open() == []
+
+
 # --- refusals become handovers -------------------------------------------------------------
 
 

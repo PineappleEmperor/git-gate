@@ -378,7 +378,16 @@ class Gate:
                     # The token lacks the Workflows permission; the user's own push is not bound by it (I1).
                     hand_over(["GitHub refuses workflow changes from the gate's token."], [])
         if proc.returncode != 0:
-            raise Refused(f"git push was rejected:\n{(proc.stdout + proc.stderr).strip()[-MAX_STDERR:]}")
+            said = (proc.stdout + proc.stderr).strip()[-MAX_STDERR:]
+            if _token_denied(said):
+                raise Refused(
+                    f"Not pushed: GitHub denies the gate's token write access to {repo}. A fine-grained "
+                    "token reaches only the repositories chosen for it, and one made after the token is not "
+                    "among them. "
+                    "Ask the user to add the repository to the token (Contents: read and write), then "
+                    f"push again. git said:\n{said}"
+                )
+            raise Refused(f"git push was rejected:\n{said}")
         lines = [f"Pushed {len(new)} commit(s) to {repo} {branch} ({(remote or 'new')[:12]} -> {sha[:12]})."]
         try:
             pull = api.open_pull(repo, branch)
@@ -805,6 +814,16 @@ def _check_messages(
             + "\nNone of these commits is on GitHub yet: reword them locally and push again."
         )  # fmt: skip
     return warnings
+
+
+def _token_denied(said: str) -> bool:
+    """Whether git's output says GitHub denied the token the repository.
+
+    GitHub answers "Permission to <repo>.git denied to <user>." and git's HTTP layer adds "The
+    requested URL returned error: 403". A fine-grained token limited to selected repositories gets
+    this for any repository made after it.
+    """
+    return "The requested URL returned error: 403" in said or ("Permission to " in said and " denied to " in said)
 
 
 def _stale_refusal(branch: str, default: str, stale: tuple[str, ...]) -> str:
