@@ -295,7 +295,8 @@ gitgaterules group <name> remove                    # delete an empty group
 gitgaterules migrate [--write]
 ```
 
-`check` also warns about a session folder that is not a git checkout. It does not ask GitHub
+`check` also warns about a session with its own repo whose folder is not a git checkout. A session
+without its own repo, one that reaches repos by grants alone, may be any folder. It does not ask GitHub
 whether the token covers a repo.
 
 Every edit builds the new file, checks it with the gate's own loader, and writes only a file that

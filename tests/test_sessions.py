@@ -232,13 +232,26 @@ def test_an_empty_sessions_table_is_v2_with_no_access(cfg):
 
 def test_warnings(cfg):
     (cfg.parent / "b/.git").mkdir()
-    write(cfg, '[sessions."{tmp}/a"]\n[sessions."{tmp}/b"]\n[repos."me/unused"]\npush_deploys = true\n')
+    (cfg.parent / "c").mkdir()
+    write(
+        cfg,
+        '[sessions."{tmp}/a"]\nrepo = "me/a"\n[sessions."{tmp}/b"]\nrepo = "me/b"\n'
+        '[sessions."{tmp}/c"]\nread = ["me/a"]\n[repos."me/unused"]\npush_deploys = true\n',
+    )
     checked = check_rules((cfg / "rules.toml").read_text(), cfg)
     assert checked.problems == []
     texts = [w.text for w in checked.warnings]
     assert len(texts) == 2
-    assert any(str(cfg.parent / "a") in t and "not a git checkout" in t for t in texts)
+    assert any(str(cfg.parent / "a") in t and "not a git checkout" in t and "its own repo me/a" in t for t in texts)
     assert any("me/unused" in t and "no session" in t for t in texts)
+
+
+def test_a_session_without_its_own_repo_may_be_any_folder(cfg):
+    """A project that does not use git reaches repos by grants alone; its folder needs no .git."""
+    (cfg.parent / "notes").mkdir()
+    write(cfg, '[sessions."{tmp}/notes"]\nwrite = ["me/upstream"]\n')
+    checked = check_rules((cfg / "rules.toml").read_text(), cfg)
+    assert checked.problems == [] and checked.warnings == []
 
 
 def test_a_missing_folder_is_a_warning_and_its_session_matches_nothing(cfg):

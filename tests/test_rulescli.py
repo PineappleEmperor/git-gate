@@ -122,7 +122,7 @@ def test_check_warns_about_v1_and_folders_that_are_no_checkout(cfg, tmp_path):
     assert "warning: " in out and "v1" in out and "gitgaterules migrate" in out
     assert "OK: v1 file, 1 workspaces, 1 repos" in out
     (tmp_path / "plain").mkdir()
-    write(cfg, '[sessions."{tmp}/plain"]\n')
+    write(cfg, '[sessions."{tmp}/plain"]\nrepo = "me/plain"\n')
     code, out = run("check")
     assert code == 0 and "warning: line 1: " in out and "not a git checkout" in out
 

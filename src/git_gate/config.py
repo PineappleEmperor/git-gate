@@ -436,10 +436,13 @@ def _parse_v2(data: dict, forbidden: tuple[Path, ...], problems: list[Problem], 
             continue
         seen[session.folder] = folder
         sessions.append(session)
-        if session.folder.is_dir() and not os.path.lexists(session.folder / ".git"):
+        # Only a session with its own repo works in a checkout of it; one without may be any folder.
+        own_repo = next((session.names[k] for k, via in session.via.items() if "repo" in via), None)
+        if own_repo and session.folder.is_dir() and not os.path.lexists(session.folder / ".git"):
             warnings.append(
                 Problem(
-                    f"{label('sessions', folder)}: the folder {session.folder} is not a git checkout (it has no .git).",
+                    f"{label('sessions', folder)}: the folder {session.folder} is not a git checkout (it has no "
+                    f".git), but its own repo {own_repo} is meant to be checked out there.",
                     ("sessions", folder),
                 )
             )
