@@ -90,7 +90,8 @@ def checks(ctx: Context, repo: str, ref: object, wait: object = False, timeout_m
 
     found, note = _poll(ctx, poll, lambda found: any(c.running for c in found), wait, minutes, capped)
     where, sha = resolved[0]
-    head = [f"Checks of {repo} {where} at {field(sha)}:"]
+    at = "" if where == f"commit {field(sha)}" else f" at {field(sha)}"  # a full SHA is named once
+    head = [f"Checks of {repo} {where}{at}:"]
     return fit(head + [c.line for c in found] + refused, [_verdict(found), *note], ctx.max_output)
 
 
